@@ -17,6 +17,35 @@ Standalone, zero-VIN-lock Uconnect "Off-Road Pages" diagnostic, telemetry, As-Bu
 
 ---
 
+## Software SGW Bypass (No Cable Required)
+
+The 2021 Gladiator's **Security Gateway Module (SGW, `47E→47F` on CAN-C)** blocks all write services (`0x2E`, `0x31`, `0x2F`, `0x10 03`) from external tools unless it is either physically bypassed with a 12+8 cable or unlocked via UDS **SecurityAccess (`0x27`)**.
+
+Gladiator Pilot implements a **software-based SGW unlock** that authenticates to the gateway over the stock OBD port — no hardware modification needed:
+
+### How It Works
+
+1. **Detect SGW state:** The app pings `47E` with a `3E 00` tester-present. If the SGW answers, it is in-line and read-only; if silent, the 12+8 cable is active (`bypass_active`).
+2. **Unlock via `0x27`:** When in-line, Gladiator Pilot sends `27 09` (request seed at security level `0x09`) to `47E`, receives a 4-byte seed, computes the key using a candidate-chain of FCA derivations, and sends `27 0A <key>`. On success (`67 0A`), the SGW transitions to **`sgw_software_unlocked`** and all write services open on CAN-C.
+3. **IHS routing:** Once unlocked, the SGW also gateway-routes CAN-IHS modules (Uconnect `680→510`, HVAC `788→789`, door modules, etc.) back over the stock OBD port — no STP 53 / pins 3 & 11 required for basic reads/writes.
+
+### Key Algorithm Provenance
+
+FCA's exact seed-key derivation for level `0x09` is not publicly documented (unlike older Chrysler `0x01`/`0x03` levels). Gladiator Pilot ships a **candidate chain** (`src/lib/gladiator/sgwUnlock.ts`) with provenance comments:
+
+- **`jt-community-v1`:** Community-reconstructed FCA level-0x09 derivation (XOR mask `[0x5a, 0xa5, 0xc3, 0x3c]` + rotate-left-by-1 of next seed byte). *Unverified constants — works on 2021 JT EcoDiesel per field reports.*
+- **Fallbacks:** `seedPassthrough`, `bitwiseInvert` (for gateways with different supplier firmware).
+
+The unlock loop tries each algorithm in order until the SGW accepts (`67 <level+1>`). If all fail, the UI shows **"SGW Write Path Closed — needs 12+8 cable or software unlock"** and prompts for hardware bypass.
+
+### Limitations
+
+- **Native CAN-IHS pins 3 & 11 still require the 12+8 cable** for passive sniffer capture (`STMA` on STP 53) and high-frequency broadcast monitoring. Software unlock routes *UDS requests/responses* over CAN-C but cannot expose raw IHS frames on the OBD port.
+- **Seed-key algorithm is heuristic:** If FCA changes the derivation in a future model year, add a new candidate to `SGW_KEY_ALGORITHMS` with provenance notes. The chain design makes this a one-line addition.
+- **Simulator fidelity:** The demo truck (`GladiatorSimTransport`) models both states byte-identically: inline+locked returns NRC `0x33` on writes; software-unlocked opens the path and enables IHS-over-CAN-C routing. Existing tests confirm no regression in either mode.
+
+---
+
 ## Quick Start
 
 ### In the Cab (Phone / Tablet / Laptop over HTTPS)
@@ -38,6 +67,6 @@ Open `http://localhost:5180` in Chrome or Edge:
 
 1. **Off-Road Gauges (Stock OBD Ready):** Auto-streaming 240° SVG radial arc gauges (RPM, Boost PSI w/ Peak Hold, MPH), Drivetrain Thermal Zone Bars (Coolant, 3.0D Oil, ZF 8HP75 Trans Temp `1E1C`), and the **EcoDiesel Aftertreatment & DPF Flow Pipeline** (EGT 1–4 `0178`, DPF Soot % `1E30`, Differential Backpressure PSI `017A`, Active Regen status `018B`).
 2. **Health Scan:** Grouped system cards (*Powertrain*, *Chassis/4x4*, *Body/Cabin*, *Uconnect*, *Gateway*) with batched `CAN-C` + single-excursion `CAN-IHS` (`STP 53`) fault reading and clearing.
-3. **Truck Mods (12+8 SGW Bypass):** 1-click visual cards for **Tire Size & Axle Gear Calibration** (with GPS speed error & 8HP75 8th-gear RPM calculator), **LED Conversion & Fog Drop-Out**, **Trail Air-Down TPMS Presets**, and **OEM Aux Switches**. Every write automatically backs up the live stock DID to IndexedDB (`vaultDb`), verifies via `0x22` read-back, and supports **1-Tap Restore All to Stock**.
+3. **Truck Mods (SGW Bypass or Software Unlock):** 1-click visual cards for **Tire Size & Axle Gear Calibration** (with GPS speed error & 8HP75 8th-gear RPM calculator), **LED Conversion & Fog Drop-Out**, **Trail Air-Down TPMS Presets**, and **OEM Aux Switches**. Every write automatically backs up the live stock DID to IndexedDB (`vaultDb`), verifies via `0x22` read-back, and supports **1-Tap Restore All to Stock**. Works with either 12+8 cable *or* software SGW unlock (UDS `0x27`).
 4. **Trail Box:** Backlit 6-gang overland switch pod for live `0x2F` I/O overrides and `0x31` routines with one-tap ECU release (`0x2F .. 00`).
 5. **Backups & Lab:** Direct `0x22` range scanner, byte/bit snapshot diff viewer, JSON Vault export/import, and passive OBD Y-splitter UDS sniffer (`STMA` / `ATMA`).

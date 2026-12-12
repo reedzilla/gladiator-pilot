@@ -12,7 +12,8 @@ export type AddressingBits = 11 | 29;
 export type SgwState =
   | 'unknown'
   | 'sgw_inline_readonly' // Stock OBD-II port: 0x22 reads & Mode 01 work; 0x10 03 / 0x2E / 0x14 blocked by SGW
-  | 'bypass_active';      // 12+8 bypass cable connected: direct bus access, 0x10 03 accepted
+  | 'bypass_active'       // 12+8 bypass cable connected: direct bus access, 0x10 03 accepted
+  | 'sgw_software_unlocked'; // No cable: UDS 0x27 SecurityAccess handshake on 47E opened the write path (see lib/gladiator/sgwUnlock.ts)
 
 export interface AdapterCapabilities {
   transport: TransportKind;

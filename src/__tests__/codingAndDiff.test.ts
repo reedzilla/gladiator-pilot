@@ -53,7 +53,17 @@ describe('Tire/Axle Calculators, Surgical Bit Patcher & Write Safety Gates', () 
       hasAsBuiltBackupForDid: true,
     });
     expect(blockedSgw.canWrite).toBe(false);
-    expect(blockedSgw.blockerSummary).toContain('12+8 SGW Bypass');
+    expect(blockedSgw.blockerSummary).toContain('SGW Write Path Closed');
+
+    // Software 0x27 unlock opens the write path just like the 12+8 cable
+    const softwareUnlocked = evaluateWritePreflight({
+      connected: true,
+      sgwState: 'sgw_software_unlocked',
+      batteryVolts: 12.6,
+      speedMph: 0,
+      hasAsBuiltBackupForDid: true,
+    });
+    expect(softwareUnlocked.canWrite).toBe(true);
 
     const blockedLowVolts = evaluateWritePreflight({
       connected: true,

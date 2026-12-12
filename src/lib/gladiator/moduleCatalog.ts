@@ -242,6 +242,8 @@ export interface SgwProbeResult {
   sgwAnswered47E: boolean;
   extendedSessionAccepted: boolean;
   detail: string;
+  /** Present when a software 0x27 SecurityAccess unlock was attempted (see lib/gladiator/sgwUnlock.ts). */
+  softwareUnlock?: import('./sgwUnlock').SgwUnlockResult;
 }
 
 /**

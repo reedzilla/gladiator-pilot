@@ -13,6 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useGladiator } from '../context/GladiatorContext';
+import { canWriteThroughSgw } from '../lib/gladiator/sgwUnlock';
 
 export const HeaderStatusStrip: React.FC = () => {
   const {
@@ -123,7 +124,7 @@ export const HeaderStatusStrip: React.FC = () => {
                 onClick={reprobeSgw}
                 title="Click to re-check vehicle access level"
                 className={`flex min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
-                  sgwState === 'bypass_active'
+                  canWriteThroughSgw(sgwState)
                     ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
                     : 'border-amber-500/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
                 }`}
@@ -131,7 +132,12 @@ export const HeaderStatusStrip: React.FC = () => {
                 {sgwState === 'bypass_active' ? (
                   <>
                     <ShieldCheck className="h-3.5 w-3.5" />
-                    Full Read / Write
+                    Full Read / Write · 12+8
+                  </>
+                ) : sgwState === 'sgw_software_unlocked' ? (
+                  <>
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    Full Read / Write · Software
                   </>
                 ) : (
                   <>

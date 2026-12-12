@@ -2,6 +2,7 @@ import { AsBuiltSnapshot } from '../storage/vaultDb';
 import { ElmSession } from '../transport/elmSession';
 import { bytesToHex, hexToBytes } from '../transport/isotp';
 import { EcuEndpoint, SgwState } from '../transport/types';
+import { canWriteThroughSgw } from './sgwUnlock';
 
 export interface TireCalcResult {
   nominalDiameterIn: number;
@@ -137,8 +138,13 @@ export function evaluateWritePreflight(params: {
     },
     {
       id: 'sgw',
-      label: '12+8 SGW Bypass Active',
-      passed: params.sgwState === 'bypass_active',
+      label:
+        params.sgwState === 'bypass_active'
+          ? '12+8 SGW Bypass Active'
+          : params.sgwState === 'sgw_software_unlocked'
+            ? 'SGW Software Unlock Active (UDS 0x27)'
+            : 'SGW Write Path Closed — needs 12+8 cable or software unlock',
+      passed: canWriteThroughSgw(params.sgwState),
     },
     {
       id: 'volts',

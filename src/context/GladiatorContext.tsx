@@ -5,6 +5,7 @@ import {
   resolveActiveBcm,
   SgwProbeResult,
 } from '../lib/gladiator/moduleCatalog';
+import { unlockSgwSoftware } from '../lib/gladiator/sgwUnlock';
 import {
   DecodedUdsTransaction,
   PassiveUdsSnifferEngine,
@@ -22,6 +23,32 @@ import {
   SgwState,
   TerminalLogEntry,
 } from '../lib/transport/types';
+
+/**
+ * Probe SGW state, then attempt a software UDS 0x27 SecurityAccess unlock
+ * whenever the gateway is reachable on 47E (stock OBD port, no 12+8 cable).
+ * With the cable installed 47E goes silent and there is nothing to unlock.
+ * See lib/gladiator/sgwUnlock.ts for the candidate-chain handshake details.
+ */
+async function probeSgwWithSoftwareUnlock(
+  elm: ElmSession,
+  bcm: EcuEndpoint
+): Promise<SgwProbeResult> {
+  const sgw = await detectSgwState(elm, bcm);
+  if (!sgw.sgwAnswered47E) return sgw; // cable bypass or gateway asleep — nothing to unlock
+
+  const softwareUnlock = await unlockSgwSoftware(elm);
+  if (softwareUnlock.unlocked) {
+    const levelHex = (softwareUnlock.level ?? 0).toString(16).padStart(2, '0').toUpperCase();
+    return {
+      ...sgw,
+      state: 'sgw_software_unlocked',
+      detail: `Software SGW Unlock Active — UDS 0x27 SecurityAccess accepted via "${softwareUnlock.algorithm}" (level 0x${levelHex}); writes open on the stock OBD port`,
+      softwareUnlock,
+    };
+  }
+  return { ...sgw, softwareUnlock };
+}
 
 interface GladiatorContextValue {
   session: ElmSession | null;
@@ -172,8 +199,8 @@ export const GladiatorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (ascii.length === 17) setVin(ascii);
       }
 
-      // Probe SGW vs 12+8 Bypass
-      const sgw = await detectSgwState(elm, bcm);
+      // Probe SGW vs 12+8 Bypass (then attempt software 0x27 unlock if gateway reachable)
+      const sgw = await probeSgwWithSoftwareUnlock(elm, bcm);
       setSgwProbe(sgw);
     },
     []
@@ -265,7 +292,7 @@ export const GladiatorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     async (bypassInstalled: boolean) => {
       if (!simTransport || !session) return;
       simTransport.sgwBypassInstalled = bypassInstalled;
-      const sgw = await detectSgwState(session, activeBcm);
+      const sgw = await probeSgwWithSoftwareUnlock(session, activeBcm);
       setSgwProbe(sgw);
     },
     [activeBcm, session, simTransport]
@@ -275,7 +302,7 @@ export const GladiatorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (!session) return;
     const bcm = await resolveActiveBcm(session);
     setActiveBcm(bcm);
-    const sgw = await detectSgwState(session, bcm);
+    const sgw = await probeSgwWithSoftwareUnlock(session, bcm);
     setSgwProbe(sgw);
     const v = await session.readPin16Voltage();
     if (v !== null) setBatteryVolts(v);

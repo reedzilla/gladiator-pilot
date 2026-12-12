@@ -17,6 +17,7 @@ import {
   scanAllGladiatorModules,
 } from '../lib/gladiator/dtcEngine';
 import { GLADIATOR_MODULES } from '../lib/gladiator/moduleCatalog';
+import { canWriteThroughSgw } from '../lib/gladiator/sgwUnlock';
 import { EcuEndpoint } from '../lib/transport/types';
 import { OfflineLinkBanner } from './OfflineLinkBanner';
 import { TpmsDiagnosticsCard } from './TpmsDiagnosticsCard';
@@ -120,18 +121,20 @@ export const TopologyDtcView: React.FC = () => {
                 scanning ||
                 clearing ||
                 onlineCount === 0 ||
-                sgwState !== 'bypass_active' ||
+                !canWriteThroughSgw(sgwState) ||
                 snifferRunning
               }
               title={
-                sgwState !== 'bypass_active'
-                  ? 'Plug in 12+8 SGW bypass cable to clear codes across all modules'
+                !canWriteThroughSgw(sgwState)
+                  ? 'Plug in the 12+8 SGW bypass cable, or software-unlock the SGW (Re-Probe), to clear codes across all modules'
                   : 'Clear all stored & active fault codes'
               }
               className="flex min-h-[46px] items-center gap-2 rounded-xl border border-red-500/40 bg-red-500/15 px-4 py-2.5 text-xs font-bold text-red-200 transition hover:bg-red-500/25 disabled:opacity-40"
             >
               <Trash2 className="h-4 w-4" />
-              {sgwState === 'bypass_active' ? 'Clear All Faults' : 'Clear Faults (12+8 Needed)'}
+              {canWriteThroughSgw(sgwState)
+                ? 'Clear All Faults'
+                : 'Clear Faults (Bypass/Unlock Needed)'}
             </button>
 
             {results.length > 0 && (

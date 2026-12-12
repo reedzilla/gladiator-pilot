@@ -1,3 +1,4 @@
+import { computeSgwKey } from '../gladiator/sgwUnlock';
 import { bytesToHex, hexToBytes } from './isotp';
 import { BusTarget, RawTransport } from './types';
 
@@ -106,10 +107,26 @@ export class GladiatorSimTransport implements RawTransport {
     this.dtcStore.set(txId.toUpperCase(), dtcs.map((d) => [...d] as [number, number, number]));
   }
 
+  // ── Software SGW unlock state (UDS 0x27 SecurityAccess on 47E) ─────────────
+  // Persists for the lifetime of this sim instance, like a real gateway that keeps
+  // its unlocked state until the next key cycle. NOT reset by connect()/disconnect().
+  private sgwUnlocked = false;
+  private pendingSgwSeed: { level: number; seed: number[] } | null = null;
+
+  /** True when UDS writes may pass: 12+8 cable installed OR software 0x27 unlock done. */
+  public get writePathOpen(): boolean {
+    return this.sgwBypassInstalled || this.sgwUnlocked;
+  }
+
+  /** True once the software SecurityAccess handshake has opened the SGW (no cable). */
+  public get softwareUnlocked(): boolean {
+    return this.sgwUnlocked;
+  }
+
   public get deviceName(): string {
-    return this.sgwBypassInstalled
-      ? 'Sim: vLinker FD+ (12+8 Bypass Active)'
-      : 'Sim: vLinker FD+ (Stock OBD / SGW In-Line)';
+    if (this.sgwBypassInstalled) return 'Sim: vLinker FD+ (12+8 Bypass Active)';
+    if (this.sgwUnlocked) return 'Sim: vLinker FD+ (SGW Software-Unlocked via 0x27)';
+    return 'Sim: vLinker FD+ (Stock OBD / SGW In-Line)';
   }
 
   public get isConnected(): boolean {
@@ -430,7 +447,9 @@ export class GladiatorSimTransport implements RawTransport {
 
   private resolveResponderId(tx: string): { rx: string; bus: BusTarget } | null {
     // Stock OBD port (SGW In-Line) has NO physical wiring to Pins 3 & 11 (CAN-IHS)!
-    if (!this.sgwBypassInstalled && this.activeBus === 'CAN_IHS') {
+    // Exception: a software-unlocked SGW gateway-routes IHS modules back over CAN-C,
+    // so STP 53 queries are answered through the open write path (no cable needed).
+    if (!this.sgwBypassInstalled && !this.sgwUnlocked && this.activeBus === 'CAN_IHS') {
       return null;
     }
 
@@ -468,6 +487,12 @@ export class GladiatorSimTransport implements RawTransport {
 
     if (this.activeBus === 'CAN_C' && mapCanC[tx]) {
       return { rx: mapCanC[tx], bus: 'CAN_C' };
+    }
+    // Software-unlocked SGW gateway-routes CAN-IHS modules over the stock OBD port!
+    // Only while the SGW is in-line AND unlocked — with the 12+8 cable you use STP 53
+    // natively instead, and inline+locked must stay byte-identical (NO DATA here).
+    if (this.activeBus === 'CAN_C' && !this.sgwBypassInstalled && this.sgwUnlocked && mapCanIhs[tx]) {
+      return { rx: mapCanIhs[tx], bus: 'CAN_C' };
     }
     if (this.activeBus === 'CAN_IHS' && mapCanIhs[tx]) {
       return { rx: mapCanIhs[tx], bus: 'CAN_IHS' };
@@ -583,7 +608,7 @@ export class GladiatorSimTransport implements RawTransport {
 
     // ── SAE Mode 04 (Clear Emission DTCs — blocked by SGW if in-line!) ──
     if (sid === 0x04) {
-      if (!this.sgwBypassInstalled) {
+      if (!this.writePathOpen) {
         return this.formatIsoTpFrames(resolved.rx, [0x7f, 0x04, 0x33]);
       }
       return this.formatIsoTpFrames(resolved.rx, [0x44]);
@@ -601,7 +626,7 @@ export class GladiatorSimTransport implements RawTransport {
         return this.formatIsoTpFrames(resolved.rx, [0x50, 0x01, 0x00, 0x32, 0x01, 0xf4]);
       }
       // Extended Session (10 03) is blocked by SGW when in-line (except on SGW 47E itself)
-      if (!this.sgwBypassInstalled && this.currentTx !== '47E') {
+      if (!this.writePathOpen && this.currentTx !== '47E') {
         return this.formatIsoTpFrames(resolved.rx, [0x7f, 0x10, 0x33]);
       }
       return this.formatIsoTpFrames(resolved.rx, [0x50, sub, 0x00, 0x32, 0x01, 0xf4]);
@@ -619,7 +644,7 @@ export class GladiatorSimTransport implements RawTransport {
 
     // ── UDS 0x14 ClearDiagnosticInformation (Requires 12+8 SGW Bypass!) ──
     if (sid === 0x14) {
-      if (!this.sgwBypassInstalled) {
+      if (!this.writePathOpen) {
         return this.formatIsoTpFrames(resolved.rx, [0x7f, 0x14, 0x33]);
       }
       this.dtcStore.set(this.currentTx, []);
@@ -655,9 +680,9 @@ export class GladiatorSimTransport implements RawTransport {
       return this.formatIsoTpFrames(resolved.rx, [0x7f, 0x22, 0x31]);
     }
 
-    // ── UDS 0x2E WriteDataByIdentifier (Requires 12+8 SGW Bypass!) ──
+    // ── UDS 0x2E WriteDataByIdentifier (Requires SGW Bypass: 12+8 cable or software 0x27 unlock!) ──
     if (sid === 0x2e && req.length >= 4) {
-      if (!this.sgwBypassInstalled) {
+      if (!this.writePathOpen) {
         return this.formatIsoTpFrames(resolved.rx, [0x7f, 0x2e, 0x33]);
       }
       const didHex = bytesToHex([req[1], req[2]], '');
@@ -668,10 +693,37 @@ export class GladiatorSimTransport implements RawTransport {
 
     // ── UDS 0x2F InputOutputControlByIdentifier & 0x31 RoutineControl ──
     if (sid === 0x2f || sid === 0x31) {
-      if (!this.sgwBypassInstalled) {
+      if (!this.writePathOpen) {
         return this.formatIsoTpFrames(resolved.rx, [0x7f, sid, 0x33]);
       }
       return this.formatIsoTpFrames(resolved.rx, [sid + 0x40, ...req.slice(1, 4)]);
+    }
+
+    // ── UDS 0x27 SecurityAccess (Software SGW Unlock — no 12+8 cable needed!) ──
+    // Only the SGW itself implements security access on this platform; requests to
+    // other ECUs fall through to the generic NRC 0x11 below. Reachable only while
+    // the SGW is in-line (with the cable installed, 47E goes silent entirely).
+    if (sid === 0x27 && this.currentTx === '47E') {
+      const sub = req[1] ?? 0x00;
+      if (sub % 2 === 1) {
+        // Seed request: issue a fresh random seed for this level.
+        const seed = Array.from({ length: 4 }, () => Math.floor(Math.random() * 256));
+        this.pendingSgwSeed = { level: sub, seed };
+        return this.formatIsoTpFrames(resolved.rx, [0x67, sub, ...seed]);
+      }
+      // Key send: validate against the primary community derivation (computeSgwKey).
+      if (!this.pendingSgwSeed || this.pendingSgwSeed.level !== sub - 1) {
+        return this.formatIsoTpFrames(resolved.rx, [0x7f, 0x27, 0x24]); // requestSequenceError
+      }
+      const expectedKey = computeSgwKey(this.pendingSgwSeed.seed);
+      const sentKey = req.slice(2);
+      this.pendingSgwSeed = null; // UDS: a fresh seed is required after any key attempt
+      const match = sentKey.length === expectedKey.length && sentKey.every((b, i) => b === expectedKey[i]);
+      if (match) {
+        this.sgwUnlocked = true;
+        return this.formatIsoTpFrames(resolved.rx, [0x67, sub]);
+      }
+      return this.formatIsoTpFrames(resolved.rx, [0x7f, 0x27, 0x35]); // invalidKey
     }
 
     return this.formatIsoTpFrames(resolved.rx, [0x7f, sid, 0x11]);

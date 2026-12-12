@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Gauge, Plus, Power, RefreshCw, Trash2, Zap } from 'lucide-react';
 import { useGladiator } from '../context/GladiatorContext';
 import { findModuleById, GLADIATOR_MODULES } from '../lib/gladiator/moduleCatalog';
+import { canWriteThroughSgw } from '../lib/gladiator/sgwUnlock';
 import { playAlertChime } from '../lib/gladiator/telemetryLogger';
 import { readLiveTpms } from '../lib/gladiator/tpmsDiagnostics';
 import { SavedUdsMacro, vaultDb } from '../lib/storage/vaultDb';
@@ -174,7 +175,7 @@ export const TrailBoxView: React.FC = () => {
       ? macros
       : DEMO_SWITCHES;
 
-  const canTransmit = Boolean(session) && sgwState === 'bypass_active' && !snifferRunning;
+  const canTransmit = Boolean(session) && canWriteThroughSgw(sgwState) && !snifferRunning;
 
   const handleToggleSwitch = async (sw: SavedUdsMacro) => {
     if (!session) return;

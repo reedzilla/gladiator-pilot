@@ -18,6 +18,7 @@ import {
   exportSnifferFramesCsv,
 } from '../lib/gladiator/udsSniffer';
 import { SavedUdsMacro, vaultDb } from '../lib/storage/vaultDb';
+import { canWriteThroughSgw } from '../lib/gladiator/sgwUnlock';
 import { BusTarget, EcuEndpoint } from '../lib/transport/types';
 
 export const LiveControlsSnifferView: React.FC = () => {
@@ -315,7 +316,11 @@ export const LiveControlsSnifferView: React.FC = () => {
               </h3>
             </div>
             <span className="font-mono text-[11px] text-slate-400">
-              {sgwState === 'bypass_active' ? '12+8 Bypass Ready' : 'Requires 12+8 Bypass to Transmit'}
+              {canWriteThroughSgw(sgwState)
+                ? sgwState === 'sgw_software_unlocked'
+                  ? 'Software Unlock Ready (0x27)'
+                  : '12+8 Bypass Ready'
+                : 'Requires 12+8 Bypass or Software Unlock'}
             </span>
           </div>
 
@@ -352,7 +357,7 @@ export const LiveControlsSnifferView: React.FC = () => {
                     <button
                       onClick={() => executeStepsOnMacro(m, false)}
                       disabled={
-                        !session || runningMacro || sgwState !== 'bypass_active' || snifferRunning
+                        !session || runningMacro || !canWriteThroughSgw(sgwState) || snifferRunning
                       }
                       className="flex min-h-[40px] items-center gap-1 rounded-lg border border-orange-500/50 bg-orange-500/20 px-3 text-xs font-bold text-orange-200 hover:bg-orange-500/30 disabled:opacity-40"
                     >
@@ -363,7 +368,7 @@ export const LiveControlsSnifferView: React.FC = () => {
                       <button
                         onClick={() => executeStepsOnMacro(m, true)}
                         disabled={
-                          !session || runningMacro || sgwState !== 'bypass_active' || snifferRunning
+                          !session || runningMacro || !canWriteThroughSgw(sgwState) || snifferRunning
                         }
                         className="min-h-[40px] rounded-lg border border-slate-700 bg-slate-800 px-3 text-xs font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-40"
                       >

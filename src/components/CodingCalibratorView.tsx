@@ -25,6 +25,7 @@ import {
   restoreSnapshotToEcu,
 } from '../lib/gladiator/codingCalibrators';
 import { findModuleById, GLADIATOR_MODULES } from '../lib/gladiator/moduleCatalog';
+import { canWriteThroughSgw } from '../lib/gladiator/sgwUnlock';
 import {
   autoBackupAndApplyDid,
   AuxComfortState,
@@ -183,17 +184,17 @@ export const CodingCalibratorView: React.FC = () => {
 
   const writeUnlocked =
     Boolean(session) &&
-    sgwState === 'bypass_active' &&
+    canWriteThroughSgw(sgwState) &&
     (batteryVolts === null || batteryVolts >= 12.0) &&
     (speedMph === null || speedMph <= 0.5) &&
     !snifferRunning;
 
   const lockReason = !session
     ? 'Connect dongle + 12+8 cable (or tap "Launch 12+8 Demo" above) to write mods'
-    : sgwState !== 'bypass_active'
+    : !canWriteThroughSgw(sgwState)
       ? simTransport
-        ? 'Tap "Sim: Stock OBD" in top bar to switch to 12+8 Cable mode'
-        : 'Plug in 12+8 SGW Bypass Cable to apply modifications'
+        ? 'SGW unlock incomplete — tap Re-Probe SGW in the top bar, or switch to 12+8 Cable mode'
+        : 'Plug in the 12+8 SGW Bypass Cable, or tap Re-Probe SGW for a software 0x27 unlock'
       : batteryVolts !== null && batteryVolts < 12.0
         ? `Battery low (${batteryVolts.toFixed(1)}V < 12.0V KOEO)`
         : speedMph !== null && speedMph > 0.5
