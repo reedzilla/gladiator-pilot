@@ -96,6 +96,16 @@ export class GladiatorSimTransport implements RawTransport {
     this.dtcStore.set('680', [[0xd1, 0x10, 0x08]]); // U1110-08 Lost Vehicle Speed Message (CAN-IHS Radio)
   }
 
+  /** Test / demo hook: overwrite a simulated DID (e.g. `D112` with `0xFF` for a dead TPMS sensor). */
+  public setSimulatedDid(didHex: string, bytes: number[]): void {
+    this.didStore.set(didHex.toUpperCase(), [...bytes]);
+  }
+
+  /** Test / demo hook: replace the stored DTC list of a module, keyed by its TX ID (e.g. `749` RF Hub). */
+  public setSimulatedDtcs(txId: string, dtcs: Array<[number, number, number]>): void {
+    this.dtcStore.set(txId.toUpperCase(), dtcs.map((d) => [...d] as [number, number, number]));
+  }
+
   public get deviceName(): string {
     return this.sgwBypassInstalled
       ? 'Sim: vLinker FD+ (12+8 Bypass Active)'

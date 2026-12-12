@@ -19,6 +19,7 @@ import {
 import { GLADIATOR_MODULES } from '../lib/gladiator/moduleCatalog';
 import { EcuEndpoint } from '../lib/transport/types';
 import { OfflineLinkBanner } from './OfflineLinkBanner';
+import { TpmsDiagnosticsCard } from './TpmsDiagnosticsCard';
 
 const CATEGORY_LABELS: Record<EcuEndpoint['category'], string> = {
   powertrain: 'Powertrain (3.0L EcoDiesel & ZF 8HP75)',
@@ -231,6 +232,8 @@ export const TopologyDtcView: React.FC = () => {
           modules (Cluster, Radio, Climate, Doors).
         </div>
       )}
+
+      <TpmsDiagnosticsCard />
 
       {/* Standby Architecture Map vs Scanned System Cards */}
       {results.length === 0 && !scanning ? (
