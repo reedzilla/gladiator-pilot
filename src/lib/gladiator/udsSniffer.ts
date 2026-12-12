@@ -83,15 +83,60 @@ function lookupModuleByCanId(canId: string): { ecu?: EcuEndpoint; direction: 're
 }
 
 function annotateBroadcastFrame(canId: string, bytes: number[]): string {
-  // Chrysler / Jeep JL/JT CAN-C reference frames (opendbc / community)
+  // Chrysler / Jeep JL/JT CAN-C & CAN-IHS reference frames (opendbc / community)
   if (canId === '102' && bytes.length >= 3) {
     return 'Broadcast: Steering Wheel Angle / Rate (0x102)';
   }
   if (canId === '202') {
     return 'Broadcast: Wheel Speeds (0x202)';
   }
+  if (canId === '2C5') {
+    return 'Broadcast: Radio & Connectivity Config (0x2C5)';
+  }
   if (canId === '2D3') {
     return 'Broadcast: TPMS / Body Tire Pressures (0x2D3)';
+  }
+  if (canId === '381') {
+    return 'Broadcast: BCM VehConfig 7 (0x381)';
+  }
+  if (canId === '38A') {
+    return 'Broadcast: BCM VehConfig 8 (0x38A)';
+  }
+  if (canId === '3B3') {
+    return 'Broadcast: BCM CustSetMenu 1 (0x3B3)';
+  }
+  if (canId === '3B4') {
+    return 'Broadcast: BCM CustSetMenu 2 (0x3B4)';
+  }
+  if (canId === '3C2') {
+    return 'Broadcast: BCM CustSetMenu 3 (0x3C2)';
+  }
+  if (canId === '3E3') {
+    return 'Broadcast: BCM Cabin Net / CAN-IHS Topology (0x3E3)';
+  }
+  if (canId === '3E4') {
+    return 'Broadcast: BCM P/T Chassis Net / CAN-C Topology (0x3E4)';
+  }
+  if (canId === '3E8') {
+    return 'Broadcast: BCM VehConfig 1 (0x3E8)';
+  }
+  if (canId === '3E9') {
+    return 'Broadcast: BCM VehConfig 2 — Trim / Off-Road Capable (0x3E9)';
+  }
+  if (canId === '3EA') {
+    return 'Broadcast: BCM VehConfig 3 — TPMS System Present (0x3EA)';
+  }
+  if (canId === '3EB') {
+    return 'Broadcast: BCM VehConfig 4 (0x3EB)';
+  }
+  if (canId === '3F2') {
+    return 'Broadcast: BCM ECUConfig 3 (0x3F2)';
+  }
+  if (canId === '44A') {
+    return 'Broadcast: BCM VehConfig 5 — Off-Road Pages Present (0x44A)';
+  }
+  if (canId === '44C') {
+    return 'Broadcast: BCM VehConfig 6 (0x44C)';
   }
   return 'Periodic CAN Broadcast';
 }

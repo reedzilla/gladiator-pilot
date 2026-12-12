@@ -75,6 +75,14 @@ export class GladiatorSimTransport implements RawTransport {
     // 0132: Comfort / Trail / Aux Switch Bank Block (Aux 1-4 Latching/Momentary, Belt Chime, Splash Screen)
     this.didStore.set('0132', [0x00, 0x03, 0x01, 0x00, 0x02, 0x00]);
 
+    // 013A..013F: Realistic 8-byte FCA PowerNet BCM VehConfig 1–6 blocks (mirrored live on CAN IDs 3E8..3EB, 44A, 44C)
+    this.didStore.set('013A', [0x55, 0x31, 0xa2, 0x53, 0xb4, 0x0e, 0x51, 0xb8]); // VehConfig 1 (0x3E8)
+    this.didStore.set('013B', [0x14, 0x80, 0x22, 0x08, 0x41, 0x00, 0x10, 0x02]); // VehConfig 2 (0x3E9 — Off-Road Capable)
+    this.didStore.set('013C', [0xc1, 0x24, 0x0a, 0x60, 0x18, 0x03, 0x40, 0x00]); // VehConfig 3 (0x3EA — Base & Premium TPM Present)
+    this.didStore.set('013D', [0x08, 0x42, 0x11, 0x00, 0x05, 0x20, 0x00, 0x01]); // VehConfig 4 (0x3EB)
+    this.didStore.set('013E', [0x20, 0x04, 0x12, 0x00, 0x08, 0x00, 0x02, 0x00]); // VehConfig 5 (0x44A — Off-Road Pages Present)
+    this.didStore.set('013F', [0x00, 0x18, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00]); // VehConfig 6 (0x44C)
+
     // DE01..DE03: FCA PowerNet PROXI / Vehicle Configuration 1-3 Mirrors
     this.didStore.set('DE01', [0x09, 0xd5, 0x01, 0x75, 0x25, 0x25, 0x01, 0x00]);
     this.didStore.set('DE02', [0x00, 0x10, 0x04, 0x01, 0x00, 0x00]);
@@ -277,12 +285,38 @@ export class GladiatorSimTransport implements RawTransport {
       return;
     }
 
-    // Passive Monitor (`STMA` / `ATMA`): emit realistic periodic CAN + synthetic Autel UDS capture frames!
+    // Passive Monitor (`STMA` / `ATMA`): emit realistic periodic CAN + live VehConfig broadcasts + synthetic Autel UDS capture!
     if (cmd === 'STMA' || cmd === 'ATMA') {
-      let step = 0;
+      const formatBc = (canId: string, didKey: string): string | null => {
+        const bytes = this.didStore.get(didKey);
+        if (!bytes || bytes.length === 0) return null;
+        return `${canId} ${bytesToHex(bytes)}`;
+      };
+
+      // Live BCM VehConfig periodic broadcasts (only visible behind 12+8 bypass — factory SGW blocks raw bus broadcasts on stock OBD!)
+      // VehConfig 1–4 broadcast on CAN-C; VehConfig 5 (44A) & VehConfig 6 (44C) broadcast on CAN-IHS (testing dual-bus fallback!)
+      // AND VehConfig 3 (3EA) + VehConfig 5 (44A) are reachable cleanly when 12+8 + vLinker FD+ are active.
+      const vehConfigCanC = this.sgwBypassInstalled
+        ? [
+            formatBc('3E8', '013A'),
+            formatBc('3E9', '013B'),
+            formatBc('3EA', '013C'),
+            formatBc('3EB', '013D'),
+          ].filter((x): x is string => Boolean(x))
+        : [];
+
+      const vehConfigCanIhs = this.sgwBypassInstalled
+        ? [
+            formatBc('3EA', '013C'),
+            formatBc('44A', '013E'),
+            formatBc('44C', '013F'),
+          ].filter((x): x is string => Boolean(x))
+        : [];
+
       const sampleSequence =
         this.activeBus === 'CAN_C'
           ? [
+              ...vehConfigCanC,
               '102 00 84 00 10 00 00 00 1F', // FCA Steering Angle broadcast (CAN-C)
               '202 00 00 00 00 00 00 00 00', // FCA Wheel Speeds broadcast (CAN-C)
               '620 02 10 03 00 00 00 00 00', // Tester -> BCM Extended Diagnostic Session
@@ -299,6 +333,7 @@ export class GladiatorSimTransport implements RawTransport {
               '4C7 04 71 01 F0 01 00 00 00', // ABS -> Tester Routine Complete!
             ]
           : [
+              ...vehConfigCanIhs,
               '2D3 04 25 25 26 25 00 00 00', // Interior TPMS / Body status frame (CAN-IHS)
               '680 03 22 F1 90 00 00 00 00', // Tester -> Uconnect Radio Read VIN
               '510 10 14 62 F1 90 31 43 36', // Radio -> Tester First Frame
@@ -307,12 +342,33 @@ export class GladiatorSimTransport implements RawTransport {
               '510 22 4C 30 30 30 30 30 30',
             ];
 
+      const filteredSequence = this.currentCra
+        ? sampleSequence.filter((line) => line.startsWith(`${this.currentCra} `))
+        : sampleSequence;
+
+      if (filteredSequence.length === 0) {
+        // No frames match the hardware ATCRA filter on this bus (e.g. SGW blocking or frame lives on CAN-IHS)
+        this.monitorTimer = setInterval(() => {
+          /* silent until aborted or timed out */
+        }, 500);
+        return;
+      }
+
+      let step = 0;
+      const intervalMs = this.currentCra
+        ? this.replyDelayMs <= 0
+          ? 4
+          : 40
+        : this.replyDelayMs <= 0
+          ? 10
+          : 220;
+
       this.monitorTimer = setInterval(() => {
         if (!this.connected) return;
-        const line = sampleSequence[step % sampleSequence.length];
+        const line = filteredSequence[step % filteredSequence.length];
         step++;
         for (const cb of this.dataListeners) cb(line + '\r');
-      }, 220);
+      }, intervalMs);
       return;
     }
 

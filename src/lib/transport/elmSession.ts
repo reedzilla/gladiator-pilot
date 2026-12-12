@@ -1,4 +1,4 @@
-import { assembleIsoTpResponse, UdsResponse } from './isotp';
+import { assembleIsoTpResponse, parseAdapterFrameLine, UdsResponse } from './isotp';
 import {
   AdapterCapabilities,
   AddressingBits,
@@ -38,6 +38,8 @@ export class ElmSession {
   private currentTxId: string | null = null;
   private currentRxId: string | null = null;
   private isMonitoring = false;
+  private captureListener: ((rawLine: string, bus: BusTarget) => void) | null = null;
+  private captureExitListener: (() => void) | null = null;
 
   private queueTail: Promise<unknown> = Promise.resolve();
   private rxQuietUntil = 0;
@@ -135,12 +137,44 @@ export class ElmSession {
       for (const line of lines) {
         const clean = line.replace(/>/g, '').trim();
         if (clean) {
-          this.events.onMonitorFrame?.(clean, this.activeBus);
+          if (this.captureListener) {
+            this.captureListener(clean, this.activeBus);
+          } else {
+            this.events.onMonitorFrame?.(clean, this.activeBus);
+          }
         }
-        if (line.includes('>') && this.pendingPromptResolve) {
+        if (line.includes('>')) {
+          if (this.pendingPromptResolve) {
+            const resolve = this.pendingPromptResolve;
+            this.pendingPromptResolve = null;
+            resolve(clean);
+          } else if (this.captureExitListener) {
+            this.isMonitoring = false;
+            const exitCb = this.captureExitListener;
+            this.captureExitListener = null;
+            exitCb();
+          }
+        }
+      }
+      if (this.rxBuffer.includes('>')) {
+        const clean = this.rxBuffer.replace(/>/g, '').trim();
+        this.rxBuffer = '';
+        if (clean) {
+          if (this.captureListener) {
+            this.captureListener(clean, this.activeBus);
+          } else {
+            this.events.onMonitorFrame?.(clean, this.activeBus);
+          }
+        }
+        if (this.pendingPromptResolve) {
           const resolve = this.pendingPromptResolve;
           this.pendingPromptResolve = null;
           resolve(clean);
+        } else if (this.captureExitListener) {
+          this.isMonitoring = false;
+          const exitCb = this.captureExitListener;
+          this.captureExitListener = null;
+          exitCb();
         }
       }
       return;
@@ -434,5 +468,113 @@ export class ElmSession {
       await this.switchBus('CAN_C', 11).catch(() => undefined);
     }
     this.emitLog('info', 'Stopped passive monitor.');
+  }
+
+  /**
+   * Capture a single periodic CAN broadcast frame matching `canId` using hardware `ATCRA` filtering.
+   * Hardware filtering prevents `BUFFER FULL` on BLE adapters (e.g. Veepeak BLE / vLinker BLE) on busy 500k CAN-C,
+   * isolates the capture from the Lab Sniffer stream, and always restores `ATS0`, `ATCRA`, and `CAN_C` 11-bit in `finally`.
+   */
+  public async captureBroadcastFrame(
+    bus: BusTarget,
+    canId: string,
+    timeoutMs = 1500,
+    signal?: AbortSignal
+  ): Promise<{ canId: string; dataBytes: number[]; rawLine: string; bus: BusTarget } | null> {
+    if (signal?.aborted || !this.isConnected) return null;
+
+    const cleanId = canId.replace(/\s+/g, '').toUpperCase();
+    const is11Bit = /^[0-9A-F]{3}$/.test(cleanId);
+    const is29Bit = /^[0-9A-F]{8}$/.test(cleanId);
+    if (!is11Bit && !is29Bit) {
+      throw new Error(`Invalid CAN ID filter "${canId}". Expected 3 (11-bit) or 8 (29-bit) hex chars.`);
+    }
+    const bits: AddressingBits = is29Bit ? 29 : 11;
+
+    if (this.isMonitoring) {
+      await this.stopPassiveMonitor();
+    }
+
+    let captured: { canId: string; dataBytes: number[]; rawLine: string; bus: BusTarget } | null = null;
+    let onAbort: (() => void) | null = null;
+
+    try {
+      await this.switchBus(bus, bits);
+      await this.sendCommand('ATH1', 1000);
+      await this.sendCommand('ATS1', 1000);
+      await this.sendCommand(`ATCRA ${cleanId}`, 1000);
+
+      const monitorCmd = this.capabilities?.supportsMsCanPins3And11 ? 'STMA' : 'ATMA';
+
+      captured = await new Promise<{
+        canId: string;
+        dataBytes: number[];
+        rawLine: string;
+        bus: BusTarget;
+      } | null>((resolve) => {
+        let settled = false;
+        const finish = (
+          result: { canId: string; dataBytes: number[]; rawLine: string; bus: BusTarget } | null
+        ) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          this.captureListener = null;
+          this.captureExitListener = null;
+          resolve(result);
+        };
+
+        const timer = setTimeout(() => finish(null), timeoutMs);
+
+        onAbort = () => finish(null);
+        if (signal) {
+          if (signal.aborted) {
+            finish(null);
+            return;
+          }
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        this.captureListener = (rawLine, frameBus) => {
+          const parsed = parseAdapterFrameLine(rawLine, bits);
+          if (parsed && parsed.canId === cleanId && parsed.dataBytes.length > 0) {
+            finish({
+              canId: cleanId,
+              dataBytes: parsed.dataBytes,
+              rawLine: parsed.rawLine,
+              bus: frameBus,
+            });
+          }
+        };
+
+        this.captureExitListener = () => finish(null);
+
+        this.rxBuffer = '';
+        this.isMonitoring = true;
+        this.transport.write(monitorCmd).catch(() => {
+          this.isMonitoring = false;
+          finish(null);
+        });
+      });
+    } finally {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      this.captureListener = null;
+      this.captureExitListener = null;
+      if (this.isMonitoring) {
+        await this.stopPassiveMonitor().catch(() => undefined);
+      } else {
+        this.currentTxId = null;
+        this.currentRxId = null;
+        await this.sendCommand('ATS0', 1000).catch(() => undefined);
+        await this.sendCommand('ATCRA', 1000).catch(() => undefined);
+        if (this.activeBus !== 'CAN_C' || this.activeBits !== 11) {
+          await this.switchBus('CAN_C', 11).catch(() => undefined);
+        }
+      }
+    }
+
+    return captured;
   }
 }

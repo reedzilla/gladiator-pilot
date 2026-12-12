@@ -37,6 +37,7 @@ import {
 } from '../lib/gladiator/modProfiles';
 import { bytesToHex, hexToBytes } from '../lib/transport/isotp';
 import { OfflineLinkBanner } from './OfflineLinkBanner';
+import { VehConfigDiscoveryPanel } from './VehConfigDiscoveryPanel';
 
 interface RockerToggleProps {
   label: string;
@@ -451,6 +452,13 @@ export const CodingCalibratorView: React.FC = () => {
           {feedback.text}
         </div>
       )}
+
+      {/* VehConfig Auto-Locator + TPMS-Off (VehConfig 3) & Uconnect Off-Road Pages (VehConfig 5) */}
+      <VehConfigDiscoveryPanel
+        writeUnlocked={writeUnlocked}
+        onFeedback={setFeedback}
+        onStartSleepTimer={() => setSleepCountdownSec(60)}
+      />
 
       {/* 2x2 Visual Mod Cards Grid */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
