@@ -3,6 +3,7 @@ import { Gauge, Plus, Power, RefreshCw, Trash2, Zap } from 'lucide-react';
 import { useGladiator } from '../context/GladiatorContext';
 import { findModuleById, GLADIATOR_MODULES } from '../lib/gladiator/moduleCatalog';
 import { playAlertChime } from '../lib/gladiator/telemetryLogger';
+import { readLiveTpms } from '../lib/gladiator/tpmsDiagnostics';
 import { SavedUdsMacro, vaultDb } from '../lib/storage/vaultDb';
 import { EcuEndpoint } from '../lib/transport/types';
 import { OfflineLinkBanner } from './OfflineLinkBanner';
@@ -99,10 +100,10 @@ const DEMO_SWITCHES: SavedUdsMacro[] = [
 ];
 
 interface FourCornerPsi {
-  fl: number;
-  fr: number;
-  rl: number;
-  rr: number;
+  fl: number | null;
+  fr: number | null;
+  rl: number | null;
+  rr: number | null;
 }
 
 export const TrailBoxView: React.FC = () => {
@@ -116,7 +117,7 @@ export const TrailBoxView: React.FC = () => {
 
   // Trailhead 4-Corner Air-Down / Air-Up Live Assistant
   const [targetPsi, setTargetPsi] = useState<number>(18);
-  const [liveTires, setLiveTires] = useState<FourCornerPsi>({ fl: 37, fr: 37, rl: 36, rr: 37 });
+  const [liveTires, setLiveTires] = useState<FourCornerPsi>({ fl: null, fr: null, rl: null, rr: null });
   const [pollingTires, setPollingTires] = useState<boolean>(false);
 
   const [newName, setNewName] = useState('');
@@ -126,22 +127,16 @@ export const TrailBoxView: React.FC = () => {
 
   const sampleTirePressures = async () => {
     if (!session || snifferRunning) return;
-    const r =
-      activeBcm.bits === 29 || activeBcm.bus === 'CAN_IHS'
-        ? await session.withBusSafetyRestore(activeBcm.bus, activeBcm.bits, () =>
-            session.requestUds(activeBcm, '22D112', 1400)
-          )
-        : await session.requestUds(activeBcm, '22D112', 1400);
-    if (r.ok && r.bytes.length >= 7 && r.bytes[0] === 0x62) {
-      const next: FourCornerPsi = {
-        fl: r.bytes[3],
-        fr: r.bytes[4],
-        rl: r.bytes[5],
-        rr: r.bytes[6],
-      };
+    // Shared decoder: a sensor the truck has no value for comes back null, never a placeholder.
+    const res = await readLiveTpms(session, activeBcm);
+    if (res.kind === 'ok') {
+      const next: FourCornerPsi = res.reading.psi;
       setLiveTires((prev) => {
-        const hitTarget = (oldV: number, newV: number) =>
-          Math.abs(oldV - targetPsi) > 1 && Math.abs(newV - targetPsi) <= 1;
+        const hitTarget = (oldV: number | null, newV: number | null) =>
+          oldV !== null &&
+          newV !== null &&
+          Math.abs(oldV - targetPsi) > 1 &&
+          Math.abs(newV - targetPsi) <= 1;
         if (
           hitTarget(prev.fl, next.fl) ||
           hitTarget(prev.fr, next.fr) ||
@@ -358,8 +353,9 @@ export const TrailBoxView: React.FC = () => {
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           {corners.map(({ key, label }) => {
             const val = liveTires[key];
-            const diff = val - targetPsi;
-            const onTarget = Math.abs(diff) <= 1;
+            const hasVal = val !== null;
+            const diff = hasVal ? val - targetPsi : 0;
+            const onTarget = hasVal && Math.abs(diff) <= 1;
             return (
               <div
                 key={key}
@@ -380,18 +376,24 @@ export const TrailBoxView: React.FC = () => {
                           : 'text-sky-300'
                     }`}
                   >
-                    {onTarget ? '✓ AT TARGET' : diff > 0 ? `BLEED -${diff}` : `AIR +${Math.abs(diff)}`}
+                    {!hasVal
+                      ? 'NO READING'
+                      : onTarget
+                        ? '✓ AT TARGET'
+                        : diff > 0
+                          ? `BLEED -${diff}`
+                          : `AIR +${Math.abs(diff)}`}
                   </span>
                 </div>
                 <div className="my-1.5 font-mono text-2xl font-extrabold text-slate-100">
-                  {val} <span className="text-xs font-normal text-slate-400">PSI</span>
+                  {hasVal ? val : '—'} <span className="text-xs font-normal text-slate-400">PSI</span>
                 </div>
                 <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
                   <div
                     className={`h-full rounded-full transition-all duration-300 ${
                       onTarget ? 'bg-emerald-400' : diff > 1 ? 'bg-amber-400' : 'bg-sky-400'
                     }`}
-                    style={{ width: `${Math.min(100, Math.round((val / 45) * 100))}%` }}
+                    style={{ width: `${hasVal ? Math.min(100, Math.round((val / 45) * 100)) : 0}%` }}
                   />
                 </div>
               </div>
