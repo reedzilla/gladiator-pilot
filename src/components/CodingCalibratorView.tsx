@@ -181,7 +181,7 @@ export const CodingCalibratorView: React.FC = () => {
         }
 
         const r0132 = await session.requestUds(bcmEcu, '220132', 1400);
-        if (r0132.ok && r0132.bytes.length >= 7) {
+        if (r0132.ok && r0132.bytes[0] === 0x62 && r0132.bytes.length >= 4) {
           const hex0132 = bytesToHex(r0132.bytes.slice(3));
           setComfort(decodeComfortDid0132(hex0132));
           setLiveFeatures(decodeLiveFeatureConfig(hex0132));
@@ -219,7 +219,9 @@ export const CodingCalibratorView: React.FC = () => {
         ? `Battery low (${batteryVolts.toFixed(1)}V < 12.0V KOEO)`
         : speedMph !== null && speedMph > 0.5
           ? 'Vehicle must be stationary (0 MPH)'
-          : null;
+          : snifferRunning
+            ? 'Stop the passive CAN sniffer on Backups & Lab before writing mods'
+            : null;
 
   const bcmBaselineSnapshot =
     snapshots.find((s) => s.txId === bcmEcu.txId && s.isFactoryBaseline) ||
@@ -304,6 +306,9 @@ export const CodingCalibratorView: React.FC = () => {
         existingSnapshots: snapshots,
         transform: (cur) => encodeComfortDid0132(cur, comfort),
       });
+      if (res.ok && res.newHex) {
+        setComfort(decodeComfortDid0132(res.newHex));
+      }
       await refreshVault();
       setFeedback({ ok: res.ok, text: res.detail });
     } finally {
@@ -322,8 +327,12 @@ export const CodingCalibratorView: React.FC = () => {
         didHex: '0132',
         vin: vin || '1C6JJTAM0ML000000',
         existingSnapshots: snapshots,
-        transform: (cur) => encodeLiveFeatureConfig(cur, liveFeatures),
+        transform: (cur) =>
+          encodeLiveFeatureConfig(cur, liveFeatures, { allowPad: Boolean(simTransport) }),
       });
+      if (res.ok && res.newHex) {
+        setLiveFeatures(decodeLiveFeatureConfig(res.newHex));
+      }
       await refreshVault();
       setFeedback({ ok: res.ok, text: res.detail });
     } finally {
@@ -370,7 +379,11 @@ export const CodingCalibratorView: React.FC = () => {
   const handleExpertRead = async () => {
     if (!session) return;
     const ecu = findModuleById(expertEcuId);
-    const r = await session.requestUds(ecu, `22${expertDid}`, 1600);
+    const readFn = () => session.requestUds(ecu, `22${expertDid}`, 1600);
+    const r =
+      ecu.bus === 'CAN_IHS' || ecu.bits === 29
+        ? await session.withBusSafetyRestore(ecu.bus, ecu.bits, readFn)
+        : await readFn();
     if (r.ok && r.bytes.length >= 4) {
       setExpertHex(bytesToHex(r.bytes.slice(3)));
     } else {
@@ -910,8 +923,13 @@ export const CodingCalibratorView: React.FC = () => {
             />
 
             <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-              <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
-                Splash Screen / Boot Theme (Uconnect + Cluster)
+              <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                <span>Splash Screen / Boot Theme (Uconnect + Cluster)</span>
+                {comfort.splashThemeId > 3 && (
+                  <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                    ECU ID: 0x0{comfort.splashThemeId}
+                  </span>
+                )}
               </div>
               <div className="grid grid-cols-2 gap-2">
                 {SPLASH_THEME_OPTIONS.map((theme) => (
@@ -965,8 +983,8 @@ export const CodingCalibratorView: React.FC = () => {
             />
 
             <RockerToggle
-              label="Live Sender (Re-assert Every 2 s)"
-              hint="While Gladiator Pilot is open and the screen stays awake, BCM 0x0132 byte 7 status is re-written every 2 seconds. A Tazer module does this 24/7 from hardware; this PWA can only do it while running — config bits persist either way."
+              label="Live Sender (Check Every 2 s, Write on Change)"
+              hint="Session-only opt-in (resets on disconnect). Checks BCM 0x0132 byte 7 every 2 s while awake and only writes 0x2E when status changes — skipping redundant NVM writes. Pauses automatically when the passive CAN sniffer is active."
               checked={liveSenderOn}
               onChange={setLiveSenderOn}
             />
@@ -974,11 +992,11 @@ export const CodingCalibratorView: React.FC = () => {
             <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-[11px]">
               {liveSenderStatus ? (
                 <span className={liveSenderStatus.ok ? 'text-emerald-300' : 'text-red-300'}>
-                  {liveSenderStatus.detail} · {liveSenderStatus.ticks} tick
+                  {liveSenderStatus.detail} · {liveSenderStatus.ticks} write
                   {liveSenderStatus.ticks === 1 ? '' : 's'} sent
                 </span>
               ) : (
-                <span className="text-slate-500">Sender idle — no ticks yet this session.</span>
+                <span className="text-slate-500">Sender idle — no writes yet this session.</span>
               )}
             </div>
           </div>

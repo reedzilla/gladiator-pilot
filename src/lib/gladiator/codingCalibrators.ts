@@ -181,15 +181,17 @@ export interface WriteDidOutcome {
 }
 
 /**
- * Execute a surgical `0x2E` WriteDataByIdentifier sequence with `0x10 03` Extended Session
- * and mandatory `0x22` read-back byte verification.
+ * Internal unlocked core for `writeDidVerified`. Callers MUST hold `session.runWriteTransaction(...)`
+ * before invoking directly (used by `autoBackupAndApplyDid`, `restoreSnapshotToEcu`, and `tickLiveFeatures`
+ * so multi-step read-modify-write flows are atomic without nested write-lock deadlocks).
  */
-export async function writeDidVerified(
+export async function writeDidVerifiedCore(
   session: ElmSession,
   ecu: EcuEndpoint,
   didHex: string,
   targetDataHex: string,
-  protectTunedPcm = true
+  protectTunedPcm = true,
+  handleBusRestore = true
 ): Promise<WriteDidOutcome> {
   const cleanDid = didHex.replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
   if (cleanDid.length !== 4) {
@@ -271,48 +273,66 @@ export async function writeDidVerified(
     };
   };
 
-  if (ecu.bus === 'CAN_IHS' || ecu.bits === 29) {
+  if (handleBusRestore && (ecu.bus === 'CAN_IHS' || ecu.bits === 29)) {
     return session.withBusSafetyRestore(ecu.bus, ecu.bits, run);
   }
   return run();
 }
 
 /**
+ * Execute a surgical `0x2E` WriteDataByIdentifier sequence with `0x10 03` Extended Session
+ * and mandatory `0x22` read-back byte verification.
+ */
+export function writeDidVerified(
+  session: ElmSession,
+  ecu: EcuEndpoint,
+  didHex: string,
+  targetDataHex: string,
+  protectTunedPcm = true
+): Promise<WriteDidOutcome> {
+  return session.runWriteTransaction(() =>
+    writeDidVerifiedCore(session, ecu, didHex, targetDataHex, protectTunedPcm, true)
+  );
+}
+
+/**
  * 1-Click Factory As-Built Restore (VIN-free replacement for Tazer's "Unmarry"):
  * Reads current ECU DIDs, compares against `snapshot`, and writes back ONLY the DIDs that differ!
  */
-export async function restoreSnapshotToEcu(
+export function restoreSnapshotToEcu(
   session: ElmSession,
   ecu: EcuEndpoint,
   snapshot: AsBuiltSnapshot,
   skipReadOnlyIdentity = true
 ): Promise<Array<WriteDidOutcome>> {
-  const runAll = async (): Promise<Array<WriteDidOutcome>> => {
-    const outcomes: WriteDidOutcome[] = [];
+  return session.runWriteTransaction(async () => {
+    const runAll = async (): Promise<Array<WriteDidOutcome>> => {
+      const outcomes: WriteDidOutcome[] = [];
 
-    for (const [didHex, originalHex] of Object.entries(snapshot.dids)) {
-      // Skip standard read-only identity DIDs (F180..F19F) during restore
-      const didNum = parseInt(didHex, 16);
-      if (skipReadOnlyIdentity && didNum >= 0xf180 && didNum <= 0xf19f) continue;
+      for (const [didHex, originalHex] of Object.entries(snapshot.dids)) {
+        // Skip standard read-only identity DIDs (F180..F19F) during restore
+        const didNum = parseInt(didHex, 16);
+        if (skipReadOnlyIdentity && didNum >= 0xf180 && didNum <= 0xf19f) continue;
 
-      // Check current bytes first so we only write DIDs that actually changed
-      const current = await session.requestUds(ecu, `22${didHex}`, 1500);
-      if (current.ok && current.bytes.length >= 4) {
-        const currentHex = bytesToHex(current.bytes.slice(3));
-        if (currentHex === originalHex) {
-          continue; // Already matches factory snapshot!
+        // Check current bytes first so we only write DIDs that actually changed
+        const current = await session.requestUds(ecu, `22${didHex}`, 1500);
+        if (current.ok && current.bytes.length >= 4) {
+          const currentHex = bytesToHex(current.bytes.slice(3));
+          if (currentHex === originalHex) {
+            continue; // Already matches factory snapshot!
+          }
         }
+
+        const res = await writeDidVerifiedCore(session, ecu, didHex, originalHex, true, false);
+        outcomes.push(res);
       }
 
-      const res = await writeDidVerified(session, ecu, didHex, originalHex);
-      outcomes.push(res);
+      return outcomes;
+    };
+
+    if (ecu.bus === 'CAN_IHS' || ecu.bits === 29) {
+      return session.withBusSafetyRestore(ecu.bus, ecu.bits, runAll);
     }
-
-    return outcomes;
-  };
-
-  if (ecu.bus === 'CAN_IHS' || ecu.bits === 29) {
-    return session.withBusSafetyRestore(ecu.bus, ecu.bits, runAll);
-  }
-  return runAll();
+    return runAll();
+  });
 }

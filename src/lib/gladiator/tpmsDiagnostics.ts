@@ -397,7 +397,10 @@ export async function readTpmsRelatedDtcs(
   );
 
   const rfHub = findModuleById('RFH_IHS');
-  if (!session.capabilities?.supportsMsCanPins3And11) {
+  if (session.ihsViaGateway) {
+    // Software-unlocked SGW relays CAN-IHS UDS over CAN-C — no 12+8 cable or pins 3 & 11 needed.
+    out.push(await readOne(rfHub));
+  } else if (!session.capabilities?.supportsMsCanPins3And11) {
     out.push({
       ecu: rfHub,
       reached: false,

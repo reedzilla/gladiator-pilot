@@ -5,7 +5,7 @@ import { EcuEndpoint } from '../transport/types';
 import {
   applySurgicalBitFlip,
   applySurgicalBytePatch,
-  writeDidVerified,
+  writeDidVerifiedCore,
 } from './codingCalibrators';
 
 /**
@@ -135,18 +135,52 @@ export function decodeComfortDid0132(hex: string): AuxComfortState {
 }
 
 export function encodeComfortDid0132(originalHex: string, next: AuxComfortState): string {
-  let h = originalHex;
-  h = applySurgicalBitFlip(h, 0, 0, next.auxSwitchBankEnabled ? 1 : 0);
-  for (let i = 0; i < 4; i++) {
-    h = applySurgicalBitFlip(h, 1, i, (next.auxMomentary?.[i] ?? false) ? 1 : 0);
-    h = applySurgicalBitFlip(h, 2, i, (next.auxBatteryPowered?.[i] ?? false) ? 1 : 0);
+  const rawBytes = hexToBytes(originalHex);
+  const len = rawBytes.length;
+  if (len === 0) {
+    throw new Error('Cannot encode DID 0x0132: empty record.');
   }
-  h = applySurgicalBitFlip(h, 3, 0, next.seatbeltChimeDisabled ? 1 : 0);
+
   const theme = Math.max(0, Math.min(7, Math.round(next.splashThemeId ?? 0)));
-  h = applySurgicalBitFlip(h, 4, 0, (theme & 0x01) === 1 ? 1 : 0);
-  h = applySurgicalBitFlip(h, 4, 1, ((theme >> 1) & 0x01) === 1 ? 1 : 0);
-  h = applySurgicalBitFlip(h, 4, 2, ((theme >> 2) & 0x01) === 1 ? 1 : 0);
-  h = applySurgicalBitFlip(h, 5, 0, next.cargoCamEnabled ? 1 : 0);
+  if (len <= 1 && (next.auxMomentary ?? []).some(Boolean)) {
+    throw new Error(`ECU DID 0x0132 is only ${len}B — cannot write Aux trigger mode (byte 1) without changing DID length.`);
+  }
+  if (len <= 2 && (next.auxBatteryPowered ?? []).some(Boolean)) {
+    throw new Error(`ECU DID 0x0132 is only ${len}B — cannot write Aux power source (byte 2) without changing DID length.`);
+  }
+  if (len <= 3 && next.seatbeltChimeDisabled) {
+    throw new Error(`ECU DID 0x0132 is only ${len}B — cannot write seatbelt chime setting (byte 3) without changing DID length.`);
+  }
+  if (len <= 4 && theme !== 0) {
+    throw new Error(`ECU DID 0x0132 is only ${len}B — cannot write splash theme (byte 4) without changing DID length.`);
+  }
+  if (len <= 5 && next.cargoCamEnabled) {
+    throw new Error(`ECU DID 0x0132 is only ${len}B — cannot enable cargo camera unlock (byte 5) without changing DID length.`);
+  }
+
+  let h = bytesToHex(rawBytes);
+  h = applySurgicalBitFlip(h, 0, 0, next.auxSwitchBankEnabled ? 1 : 0);
+  if (len > 1) {
+    for (let i = 0; i < 4; i++) {
+      h = applySurgicalBitFlip(h, 1, i, (next.auxMomentary?.[i] ?? false) ? 1 : 0);
+    }
+  }
+  if (len > 2) {
+    for (let i = 0; i < 4; i++) {
+      h = applySurgicalBitFlip(h, 2, i, (next.auxBatteryPowered?.[i] ?? false) ? 1 : 0);
+    }
+  }
+  if (len > 3) {
+    h = applySurgicalBitFlip(h, 3, 0, next.seatbeltChimeDisabled ? 1 : 0);
+  }
+  if (len > 4) {
+    h = applySurgicalBitFlip(h, 4, 0, (theme & 0x01) === 1 ? 1 : 0);
+    h = applySurgicalBitFlip(h, 4, 1, ((theme >> 1) & 0x01) === 1 ? 1 : 0);
+    h = applySurgicalBitFlip(h, 4, 2, ((theme >> 2) & 0x01) === 1 ? 1 : 0);
+  }
+  if (len > 5) {
+    h = applySurgicalBitFlip(h, 5, 0, next.cargoCamEnabled ? 1 : 0);
+  }
   return h;
 }
 
@@ -155,9 +189,9 @@ export function encodeComfortDid0132(originalHex: string, next: AuxComfortState)
  *  1. Reads current live bytes from `ecu` via `0x22 <DID>`
  *  2. Automatically saves original bytes to `vaultDb` as a Factory Baseline if no backup exists yet!
  *  3. Computes patched bytes using `transform(liveHex)`
- *  4. Writes via `0x2E` (`writeDidVerified`) and verifies `0x22` read-back!
+ *  4. Writes via `0x2E` (`writeDidVerifiedCore`) and verifies `0x22` read-back!
  */
-export async function autoBackupAndApplyDid(params: {
+export function autoBackupAndApplyDid(params: {
   session: ElmSession;
   ecu: EcuEndpoint;
   didHex: string;
@@ -168,70 +202,75 @@ export async function autoBackupAndApplyDid(params: {
   const { session, ecu, vin, existingSnapshots, transform } = params;
   const cleanDid = params.didHex.replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
 
-  // Step 1: Read current live bytes
-  const readFn = () => session.requestUds(ecu, `22${cleanDid}`, 1800);
-  const readResp =
-    ecu.bus === 'CAN_IHS' || ecu.bits === 29
-      ? await session.withBusSafetyRestore(ecu.bus, ecu.bits, readFn)
-      : await readFn();
+  return session.runWriteTransaction(async () => {
+    const execute = async () => {
+      // Step 1: Read current live bytes
+      const readResp = await session.requestUds(ecu, `22${cleanDid}`, 1800);
 
-  if (!readResp.ok || readResp.bytes.length < 4 || readResp.bytes[0] !== 0x62) {
-    return {
-      ok: false,
-      detail: `Could not read current DID 0x${cleanDid} on ${ecu.shortName}: ${
-        readResp.errorReason || 'No response'
-      }. Map this DID in R&D Lab first if your trim uses a different address.`,
-      newHex: null,
-      autoBackedUp: false,
+      if (!readResp.ok || readResp.bytes.length < 4 || readResp.bytes[0] !== 0x62) {
+        return {
+          ok: false,
+          detail: `Could not read current DID 0x${cleanDid} on ${ecu.shortName}: ${
+            readResp.errorReason || 'No response'
+          }. Map this DID in R&D Lab first if your trim uses a different address.`,
+          newHex: null,
+          autoBackedUp: false,
+        };
+      }
+
+      const currentHex = bytesToHex(readResp.bytes.slice(3));
+
+      // Step 2: Invisible Auto-Backup if not already stored in Vault!
+      const alreadySaved = existingSnapshots.some(
+        (s) => s.txId === ecu.txId && Boolean(s.dids[cleanDid])
+      );
+      let autoBackedUp = false;
+      if (!alreadySaved) {
+        await vaultDb.snapshots.add({
+          createdAt: Date.now(),
+          label: `Auto-Saved Stock ${ecu.shortName} (0x${cleanDid})`,
+          vin: vin || '1C6JJTAM0ML000000',
+          ecuId: ecu.id,
+          ecuName: ecu.shortName,
+          bus: ecu.bus,
+          bits: ecu.bits,
+          txId: ecu.txId,
+          rxId: ecu.rxId,
+          scheme: ecu.scheme,
+          isFactoryBaseline: true,
+          dids: { [cleanDid]: currentHex },
+        });
+        autoBackedUp = true;
+      }
+
+      // Step 3: Compute surgical byte patch
+      let targetHex: string;
+      try {
+        targetHex = transform(currentHex);
+      } catch (err) {
+        return {
+          ok: false,
+          detail: (err as Error).message,
+          newHex: null,
+          autoBackedUp,
+        };
+      }
+
+      // Step 4: Write 0x2E + Verify 0x22 Read-Back
+      const wr = await writeDidVerifiedCore(session, ecu, cleanDid, targetHex, true, false);
+      return {
+        ok: wr.ok,
+        detail: autoBackedUp ? `Stock bytes backed up automatically · ${wr.detail}` : wr.detail,
+        newHex: wr.readBackHex,
+        autoBackedUp,
+      };
     };
-  }
 
-  const currentHex = bytesToHex(readResp.bytes.slice(3));
-
-  // Step 2: Invisible Auto-Backup if not already stored in Vault!
-  const alreadySaved = existingSnapshots.some(
-    (s) => s.txId === ecu.txId && Boolean(s.dids[cleanDid])
-  );
-  let autoBackedUp = false;
-  if (!alreadySaved) {
-    await vaultDb.snapshots.add({
-      createdAt: Date.now(),
-      label: `Auto-Saved Stock ${ecu.shortName} (0x${cleanDid})`,
-      vin: vin || '1C6JJTAM0ML000000',
-      ecuId: ecu.id,
-      ecuName: ecu.shortName,
-      bus: ecu.bus,
-      bits: ecu.bits,
-      txId: ecu.txId,
-      rxId: ecu.rxId,
-      scheme: ecu.scheme,
-      isFactoryBaseline: true,
-      dids: { [cleanDid]: currentHex },
-    });
-    autoBackedUp = true;
-  }
-
-  // Step 3: Compute surgical byte patch
-  let targetHex: string;
-  try {
-    targetHex = transform(currentHex);
-  } catch (err) {
-    return {
-      ok: false,
-      detail: (err as Error).message,
-      newHex: null,
-      autoBackedUp,
-    };
-  }
-
-  // Step 4: Write 0x2E + Verify 0x22 Read-Back
-  const wr = await writeDidVerified(session, ecu, cleanDid, targetHex);
-  return {
-    ok: wr.ok,
-    detail: autoBackedUp ? `Stock bytes backed up automatically · ${wr.detail}` : wr.detail,
-    newHex: wr.readBackHex,
-    autoBackedUp,
-  };
+    if (ecu.bus === 'CAN_IHS' || ecu.bits === 29) {
+      return session.withBusSafetyRestore(ecu.bus, ecu.bits, execute);
+    }
+    return execute();
+  });
 }
 
 export { applySurgicalBytePatch };

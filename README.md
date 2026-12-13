@@ -33,7 +33,7 @@ Gladiator Pilot implements a **software-based SGW unlock** that authenticates to
 
 FCA's exact seed-key derivation for level `0x09` is not publicly documented (unlike older Chrysler `0x01`/`0x03` levels). Gladiator Pilot ships a **candidate chain** (`src/lib/gladiator/sgwUnlock.ts`) with provenance comments:
 
-- **`jt-community-v1`:** Community-reconstructed FCA level-0x09 derivation (XOR mask `[0x5a, 0xa5, 0xc3, 0x3c]` + rotate-left-by-1 of next seed byte). *Unverified constants — works on 2021 JT EcoDiesel per field reports.*
+- **`jt-community-v1`:** Community-reconstructed FCA level-0x09 derivation (XOR mask `[0x5a, 0xa5, 0xc3, 0x3c]` + rotate-left-by-1 of next seed byte). *Best-effort community reconstruction with unverified constants — see `src/lib/gladiator/sgwUnlock.ts`.*
 - **Fallbacks:** `seedPassthrough`, `bitwiseInvert` (for gateways with different supplier firmware).
 
 The unlock loop tries each algorithm in order until the SGW accepts (`67 <level+1>`). If all fail, the UI shows **"SGW Write Path Closed — needs 12+8 cable or software unlock"** and prompts for hardware bypass.
@@ -90,4 +90,4 @@ All v7 screen mods ride on a single BCM DID (`0x0132`, comfort/convenience block
 
 **Provenance:** FCA does not publish this block. Bit positions for the aux nibbles, theme ID, cargo-cam unlock and live bits are inferred from community coding tools (JScan / AlfaOBD / Tazer menus); the splash-theme enum order follows those tools' listings. Every write is auto-backed up to the Vault and verified via `0x22` read-back like all other calibrations.
 
-**Live sender positioning:** A Tazer/Z Automotive module re-asserts live status 24/7 from hardware on the CAN bus. Gladiator Pilot can only do this while the app is open — enable **Live Sender** in the Coding Lab and the provider holds a screen wake-lock alive, re-writing byte 7 every 2 s (the config bits in byte 6 persist regardless). TurnCam has no lever-state PID source over OBD, so the camera pop-up trigger itself stays with the BCM/radio; this app supplies the persistent-config + live-status half.
+**Live sender positioning:** A Tazer/Z Automotive module re-asserts live status 24/7 from hardware on the CAN bus. Gladiator Pilot can only do this while the app is open — enable **Live Sender** in **Truck Mods** (session-only opt-in, resets on disconnect) and the provider holds a screen wake-lock alive, checking byte 7 every 2 s and writing `0x2E` only when status changes (skipping redundant NVM writes and pausing automatically while the passive CAN sniffer is active; config bits in byte 6 persist regardless). TurnCam has no lever-state PID source over OBD, so the camera pop-up trigger itself stays with the BCM/radio; this app supplies the persistent-config + live-status half.

@@ -94,4 +94,20 @@ describe('V4 Physical Hardware Protocol Audit', () => {
     expect(macro.scheme).toBe('iso_29bit');
     expect(macro.releaseStepsHex).toEqual(['2F D1 20 00']);
   });
+
+  it('tears down active passive monitor cleanly when sendCommand runs without deadlocking queueTail', async () => {
+    const sim = new GladiatorSimTransport({ sgwBypassInstalled: true, replyDelayMs: 0 });
+    const session = new ElmSession(sim);
+    await session.initialize();
+
+    await session.startPassiveMonitor('CAN_C');
+    expect(session.monitoring).toBe(true);
+
+    // Must stop passive monitor cleanly and return ATI without deadlocking!
+    const ati = await session.sendCommand('ATI', 1500);
+    expect(session.monitoring).toBe(false);
+    expect(ati).toContain('ELM327');
+
+    await session.close();
+  });
 });
