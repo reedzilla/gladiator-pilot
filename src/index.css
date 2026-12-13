@@ -1,66 +1,616 @@
 @import "tailwindcss";
 
+/* ==========================================================================
+   3-Mode Jeep Cab Theme Tokens:
+   - :root / [data-theme="dark"]  : Default Uconnect Gunmetal Dark
+   - [data-theme="sun"]           : High-Contrast Open-Top Daylight
+   - [data-theme="night"]         : True Low-Glare Red/Amber Night Vision (NO CSS filter)
+   ========================================================================== */
+
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #080a0e;
+  --bg-card-top: rgba(21, 27, 36, 0.94);
+  --bg-card-bottom: rgba(12, 16, 23, 0.98);
+  --bg-bezel-top: #1a212d;
+  --bg-bezel-bottom: #10151d;
+  --border-card: rgba(30, 41, 59, 0.9);
+  --border-bezel: rgba(30, 41, 59, 0.9);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --card-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 10px 28px -12px rgba(0, 0, 0, 0.75);
+  --bezel-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.6);
+  --topo-glow-1: rgba(249, 115, 22, 0.11);
+  --topo-glow-2: rgba(14, 165, 233, 0.05);
+  --topo-ring: rgba(255, 255, 255, 0.014);
+  --scrollbar-track: #080a0e;
+  --scrollbar-thumb: #232a36;
+  --scrollbar-thumb-hover: #374151;
+  --focus-ring: #fb923c;
+  --range-track: #1e293b;
+  --range-track-border: #334155;
+  --range-thumb: #f97316;
+  --range-thumb-border: #fff7ed;
+  --range-thumb-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
+}
+
+:root[data-theme="sun"] {
+  color-scheme: light;
+  --bg-canvas: #eef2f6;
+  --bg-card-top: #ffffff;
+  --bg-card-bottom: #ffffff;
+  --bg-bezel-top: #ffffff;
+  --bg-bezel-bottom: #e2e8f0;
+  --border-card: #94a3b8;
+  --border-bezel: #94a3b8;
+  --text-primary: #090b0e;
+  --text-secondary: #334155;
+  --card-shadow:
+    0 4px 16px -6px rgba(15, 23, 42, 0.14),
+    0 1px 2px rgba(15, 23, 42, 0.08);
+  --bezel-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 2px 10px -4px rgba(15, 23, 42, 0.14);
+  --topo-glow-1: rgba(234, 88, 12, 0.07);
+  --topo-glow-2: rgba(2, 132, 199, 0.05);
+  --topo-ring: rgba(15, 23, 42, 0.045);
+  --scrollbar-track: #e2e8f0;
+  --scrollbar-thumb: #94a3b8;
+  --scrollbar-thumb-hover: #64748b;
+  --focus-ring: #c2410c;
+  --range-track: #cbd5e1;
+  --range-track-border: #64748b;
+  --range-thumb: #ea580c;
+  --range-thumb-border: #ffffff;
+  --range-thumb-shadow: 0 2px 8px rgba(15, 23, 42, 0.3);
+
+  /* High-Contrast Daylight Tailwind v4 palette remap (crisp ink on white/tinted surfaces) */
+  --color-slate-100: #090b0e;
+  --color-slate-200: #0f172a;
+  --color-slate-300: #1e293b;
+  --color-slate-400: #334155;
+  --color-slate-500: #475569;
+  --color-slate-600: #64748b;
+  --color-slate-700: #cbd5e1;
+  --color-slate-800: #dce3ec;
+  --color-slate-900: #f1f5f9;
+  --color-slate-950: #f8fafc;
+
+  --color-orange-100: #7c2d12;
+  --color-orange-200: #9a3412;
+  --color-orange-300: #c2410c;
+  --color-orange-400: #c2410c;
+  --color-orange-500: #ea580c;
+  --color-orange-600: #c2410c;
+  --color-orange-950: #fed7aa;
+
+  --color-amber-100: #78350f;
+  --color-amber-200: #78350f;
+  --color-amber-300: #92400e;
+  --color-amber-400: #b45309;
+  --color-amber-500: #d97706;
+  --color-amber-600: #b45309;
+  --color-amber-950: #fde68a;
+
+  --color-emerald-100: #064e3b;
+  --color-emerald-200: #065f46;
+  --color-emerald-300: #047857;
+  --color-emerald-400: #059669;
+  --color-emerald-500: #059669;
+  --color-emerald-600: #047857;
+  --color-emerald-950: #a7f3d0;
+
+  --color-sky-100: #0c4a6e;
+  --color-sky-200: #075985;
+  --color-sky-300: #0369a1;
+  --color-sky-400: #0284c7;
+  --color-sky-500: #0284c7;
+  --color-sky-600: #0369a1;
+  --color-sky-950: #bae6fd;
+
+  --color-red-100: #7f1d1d;
+  --color-red-200: #991b1b;
+  --color-red-300: #b91c1c;
+  --color-red-400: #dc2626;
+  --color-red-500: #dc2626;
+  --color-red-600: #b91c1c;
+  --color-red-950: #fecaca;
+
+  --color-rose-100: #881337;
+  --color-rose-200: #9f1239;
+  --color-rose-300: #be123c;
+  --color-rose-400: #e11d48;
+  --color-rose-500: #e11d48;
+  --color-rose-950: #fecdd3;
+
+  --color-purple-100: #581c87;
+  --color-purple-200: #6b21a8;
+  --color-purple-300: #7e22ce;
+  --color-purple-400: #9333ea;
+  --color-purple-500: #9333ea;
+  --color-purple-950: #e9d5ff;
+}
+
+:root[data-theme="night"] {
+  color-scheme: dark;
+  --bg-canvas: #050202;
+  --bg-card-top: #100707;
+  --bg-card-bottom: #0a0404;
+  --bg-bezel-top: #140808;
+  --bg-bezel-bottom: #090303;
+  --border-card: #3d1712;
+  --border-bezel: #3d1712;
+  --text-primary: #fb923c;
+  --text-secondary: #d97706;
+  --card-shadow:
+    inset 0 1px 0 rgba(251, 146, 60, 0.08),
+    0 10px 28px -12px rgba(0, 0, 0, 0.9);
+  --bezel-shadow:
+    inset 0 1px 0 rgba(251, 146, 60, 0.08),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.85);
+  --topo-glow-1: rgba(180, 50, 18, 0.1);
+  --topo-glow-2: rgba(127, 29, 29, 0.07);
+  --topo-ring: rgba(245, 158, 11, 0.018);
+  --scrollbar-track: #050202;
+  --scrollbar-thumb: #3d1712;
+  --scrollbar-thumb-hover: #5c2219;
+  --focus-ring: #f59e0b;
+  --range-track: #260d0a;
+  --range-track-border: #5c2219;
+  --range-thumb: #d97706;
+  --range-thumb-border: #fca5a5;
+  --range-thumb-shadow: 0 2px 8px rgba(0, 0, 0, 0.85);
+
+  /* True Night-Vision Red/Amber Tailwind v4 palette remap — zero blue/white glare */
+  --color-white: #f59e0b;
+  --color-slate-100: #fb923c;
+  --color-slate-200: #f59e0b;
+  --color-slate-300: #ea8c1e;
+  --color-slate-400: #d97706;
+  --color-slate-500: #c26a0c;
+  --color-slate-600: #7c2d12;
+  --color-slate-700: #521d15;
+  --color-slate-800: #3d1712;
+  --color-slate-900: #160908;
+  --color-slate-950: #090303;
+
+  --color-orange-100: #fdba74;
+  --color-orange-200: #fb923c;
+  --color-orange-300: #f59e0b;
+  --color-orange-400: #ea580c;
+  --color-orange-500: #c2410c;
+  --color-orange-600: #9a3412;
+  --color-orange-950: #240b07;
+
+  --color-amber-100: #fcd34d;
+  --color-amber-200: #f59e0b;
+  --color-amber-300: #f59e0b;
+  --color-amber-400: #d97706;
+  --color-amber-500: #b45309;
+  --color-amber-600: #92400e;
+  --color-amber-950: #210c05;
+
+  /* Shift sky & emerald into warm amber/orange to preserve scotopic night vision */
+  --color-sky-100: #fcd34d;
+  --color-sky-200: #f59e0b;
+  --color-sky-300: #d97706;
+  --color-sky-400: #d97706;
+  --color-sky-500: #b45309;
+  --color-sky-600: #92400e;
+  --color-sky-950: #1f0c06;
+
+  --color-emerald-100: #fdba74;
+  --color-emerald-200: #fb923c;
+  --color-emerald-300: #f59e0b;
+  --color-emerald-400: #d97706;
+  --color-emerald-500: #b45309;
+  --color-emerald-600: #92400e;
+  --color-emerald-950: #1e0b06;
+
+  --color-red-100: #fca5a5;
+  --color-red-200: #fca5a5;
+  --color-red-300: #f87171;
+  --color-red-400: #ef4444;
+  --color-red-500: #dc2626;
+  --color-red-600: #991b1b;
+  --color-red-950: #290707;
+
+  --color-rose-100: #fca5a5;
+  --color-rose-200: #fca5a5;
+  --color-rose-300: #f87171;
+  --color-rose-400: #ef4444;
+  --color-rose-500: #dc2626;
+  --color-rose-950: #290707;
+
+  --color-purple-100: #fca5a5;
+  --color-purple-200: #fca5a5;
+  --color-purple-300: #f87171;
+  --color-purple-400: #ef4444;
+  --color-purple-500: #b91c1c;
+  --color-purple-950: #240808;
+}
+
 @layer base {
   :root {
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
-    color-scheme: dark;
   }
 
-  code, pre, .font-mono {
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+
+  code,
+  pre,
+  .font-mono {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
   }
 }
 
-/* Jeep Uconnect Off-Road Pages subtle topographic contour backdrop */
-.topo-bg {
-  background-color: #080a0e;
-  background-image:
-    radial-gradient(ellipse at 50% -10%, rgba(249, 115, 22, 0.11), transparent 55%),
-    radial-gradient(ellipse at 85% 90%, rgba(14, 165, 233, 0.05), transparent 45%),
-    repeating-radial-gradient(
-      circle at 18% 32%,
-      rgba(255, 255, 255, 0.014) 0px,
-      rgba(255, 255, 255, 0.014) 1px,
-      transparent 1px,
-      transparent 38px
-    );
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
-/* Machined gunmetal Uconnect bezel card */
-.uconnect-card {
-  background: linear-gradient(180deg, rgba(21, 27, 36, 0.94) 0%, rgba(12, 16, 23, 0.98) 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 10px 28px -12px rgba(0, 0, 0, 0.75);
+/* Global keyboard focus indicator */
+*:focus-visible {
+  outline: 2px solid var(--focus-ring, #fb923c);
+  outline-offset: 2px;
 }
 
-.uconnect-bezel {
-  background: linear-gradient(180deg, #1a212d 0%, #10151d 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.6);
+@layer components {
+  /* Jeep Uconnect Off-Road Pages subtle topographic contour backdrop */
+  .topo-bg {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    background-image:
+      radial-gradient(ellipse at 50% -10%, var(--topo-glow-1), transparent 55%),
+      radial-gradient(ellipse at 85% 90%, var(--topo-glow-2), transparent 45%),
+      repeating-radial-gradient(
+        circle at 18% 32%,
+        var(--topo-ring) 0px,
+        var(--topo-ring) 1px,
+        transparent 1px,
+        transparent 38px
+      );
+  }
+
+  /* Machined gunmetal Uconnect bezel card */
+  .uconnect-card {
+    background: linear-gradient(180deg, var(--bg-card-top) 0%, var(--bg-card-bottom) 100%);
+    border-color: var(--border-card);
+    box-shadow: var(--card-shadow);
+  }
+
+  .uconnect-bezel {
+    background: linear-gradient(180deg, var(--bg-bezel-top) 0%, var(--bg-bezel-bottom) 100%);
+    border-color: var(--border-bezel);
+    box-shadow: var(--bezel-shadow);
+  }
+
+  /* Legacy class kept filter-free so position: fixed stays intact on mobile docks & drawers */
+  .night-trail-mode {
+    background-color: var(--bg-canvas);
+  }
 }
 
-/* Night Trail Amber Filter — protects night vision on dark trails */
-.night-trail-mode {
-  filter: sepia(0.38) hue-rotate(-14deg) saturate(1.15) brightness(0.88);
+/* ==========================================================================
+   Sun High-Contrast Theme Targeted Semantic Overrides
+   ========================================================================== */
+
+[data-theme="sun"] .uconnect-card {
+  border-width: 2px;
 }
 
-/* Custom rugged dark scrollbar */
+[data-theme="sun"] .uconnect-card:not([class*="bg-gradient"]) {
+  background: #ffffff;
+}
+
+/* Solid high-contrast neutral borders in direct sunlight */
+[data-theme="sun"] .border-slate-800,
+[data-theme="sun"] .border-slate-800\/90,
+[data-theme="sun"] .border-slate-800\/80,
+[data-theme="sun"] .border-slate-800\/50,
+[data-theme="sun"] .border-slate-700,
+[data-theme="sun"] .border-slate-700\/80 {
+  border-color: #94a3b8;
+}
+
+[data-theme="sun"] .border-slate-600,
+[data-theme="sun"] .border-slate-500 {
+  border-color: #64748b;
+}
+
+[data-theme="sun"] .divide-slate-800 > :not(:last-child),
+[data-theme="sun"] .divide-slate-800\/80 > :not(:last-child) {
+  border-color: #cbd5e1;
+}
+
+/* Hardcoded dark hex surfaces in legacy views */
+[data-theme="sun"] .bg-\[\#10141c\] {
+  background-color: #ffffff;
+  border-width: 2px;
+  border-color: #94a3b8;
+}
+
+[data-theme="sun"] .bg-\[\#0b0e14\]\/90 {
+  background-color: rgba(255, 255, 255, 0.96);
+  border-color: #94a3b8;
+}
+
+[data-theme="sun"] .bg-\[\#0b0e13\]\/98 {
+  background-color: rgba(248, 250, 252, 0.98);
+}
+
+[data-theme="sun"] .bg-\[\#090b0e\] {
+  background-color: #eef2f6;
+}
+
+/* Preserve crisp white text on solid saturated buttons */
+[data-theme="sun"] .text-slate-950 {
+  color: #ffffff;
+}
+
+[data-theme="sun"] .gp-confirm-cta.bg-orange-500 {
+  background-color: #c2410c;
+  border-color: #9a3412;
+  color: #ffffff;
+}
+
+[data-theme="sun"] .gp-confirm-cta.bg-orange-500:hover:not(:disabled) {
+  background-color: #9a3412;
+}
+
+[data-theme="sun"] .gp-toast-card {
+  background-color: #ffffff;
+  box-shadow: 0 12px 30px -8px rgba(15, 23, 42, 0.25);
+}
+
+[data-theme="sun"] .gp-modal-backdrop {
+  background-color: rgba(15, 23, 42, 0.55);
+}
+
+/* Daylight SVG gauge tracks, clinometer silhouettes, and launchpad diagrams */
+[data-theme="sun"] svg [stroke="#1e2634"] {
+  stroke: #cbd5e1;
+}
+
+[data-theme="sun"] svg [stroke="#1e293b"],
+[data-theme="sun"] svg [stroke="#273142"] {
+  stroke: #94a3b8;
+}
+
+[data-theme="sun"] svg [stroke="#334155"] {
+  stroke: #64748b;
+}
+
+[data-theme="sun"] svg [stroke="#38bdf8"] {
+  stroke: #0284c7;
+}
+
+[data-theme="sun"] svg [stroke="#34d399"] {
+  stroke: #059669;
+}
+
+[data-theme="sun"] svg [stroke="#f97316"] {
+  stroke: #ea580c;
+}
+
+[data-theme="sun"] svg [stroke="#f59e0b"] {
+  stroke: #d97706;
+}
+
+[data-theme="sun"] svg [stroke="#e2e8f0"] {
+  stroke: #1e293b;
+}
+
+[data-theme="sun"] svg [fill="#e2e8f0"] {
+  fill: #1e293b;
+}
+
+[data-theme="sun"] svg [fill="#0a0e14"],
+[data-theme="sun"] svg [fill="#07090d"] {
+  fill: #f1f5f9;
+}
+
+[data-theme="sun"] svg [fill="#0d1219"],
+[data-theme="sun"] svg [fill="#111827"],
+[data-theme="sun"] svg [fill="#1e293b"] {
+  fill: #dce3ec;
+}
+
+[data-theme="sun"] svg [fill="#090c10"] {
+  fill: #ffffff;
+}
+
+/* ==========================================================================
+   Night Vision Theme Targeted Semantic Overrides (Zero CSS filter)
+   ========================================================================== */
+
+[data-theme="night"] .uconnect-card:not([class*="bg-gradient"]) {
+  background: linear-gradient(180deg, #100707 0%, #0a0404 100%);
+}
+
+[data-theme="night"] .bg-\[\#10141c\] {
+  background-color: #100707;
+  border-color: #3d1712;
+}
+
+[data-theme="night"] .bg-\[\#0b0e14\]\/90 {
+  background-color: rgba(10, 4, 4, 0.96);
+  border-color: #3d1712;
+}
+
+[data-theme="night"] .bg-\[\#0b0e13\]\/98 {
+  background-color: rgba(10, 4, 4, 0.98);
+}
+
+[data-theme="night"] .bg-\[\#090b0e\] {
+  background-color: #050202;
+}
+
+[data-theme="night"] .gp-toast-card {
+  background-color: #100707;
+}
+
+[data-theme="night"] .gp-confirm-cta {
+  color: #fde68a;
+}
+
+[data-theme="night"] .gp-confirm-cta.bg-orange-500 {
+  background-color: #b45309;
+  border-color: #f59e0b;
+  color: #090303;
+}
+
+/* Eliminate blue/white glare in SVGs during dark-cab night driving */
+[data-theme="night"] svg circle {
+  filter: none !important;
+}
+
+[data-theme="night"] svg [stroke="#38bdf8"] {
+  stroke: #f59e0b !important;
+}
+
+[data-theme="night"] svg [stroke="#34d399"] {
+  stroke: #fb923c !important;
+}
+
+[data-theme="night"] svg [stroke="#e2e8f0"] {
+  stroke: #d97706 !important;
+}
+
+[data-theme="night"] svg [fill="#e2e8f0"] {
+  fill: #d97706 !important;
+}
+
+[data-theme="night"] svg [stroke="#1e2634"],
+[data-theme="night"] svg [stroke="#1e293b"],
+[data-theme="night"] svg [stroke="#273142"],
+[data-theme="night"] svg [stroke="#334155"] {
+  stroke: #3d1712 !important;
+}
+
+[data-theme="night"] svg [fill="#0a0e14"],
+[data-theme="night"] svg [fill="#0d1219"],
+[data-theme="night"] svg [fill="#090c10"],
+[data-theme="night"] svg [fill="#07090d"],
+[data-theme="night"] svg [fill="#111827"] {
+  fill: #080303 !important;
+}
+
+[data-theme="night"] svg [fill="#1e293b"] {
+  fill: #1f0c09 !important;
+}
+
+/* ==========================================================================
+   Cab-Ergonomic Touch Range Sliders (44px hit track + 28x28px rugged thumb)
+   ========================================================================== */
+
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 44px;
+  min-height: 44px;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--range-track);
+  border: 1px solid var(--range-track-border);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 28px;
+  height: 28px;
+  margin-top: -11px;
+  border-radius: 9999px;
+  background: var(--range-thumb);
+  border: 2px solid var(--range-thumb-border);
+  box-shadow: var(--range-thumb-shadow);
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+input[type="range"]:active::-webkit-slider-thumb {
+  transform: scale(1.08);
+}
+
+input[type="range"]:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px rgba(251, 146, 60, 0.45);
+}
+
+input[type="range"]::-moz-range-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--range-track);
+  border: 1px solid var(--range-track-border);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  background: var(--range-thumb);
+  border: 2px solid var(--range-thumb-border);
+  box-shadow: var(--range-thumb-shadow);
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+input[type="range"]:active::-moz-range-thumb {
+  transform: scale(1.08);
+}
+
+input[type="range"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+/* ==========================================================================
+   Reduced Motion Accessibility
+   ========================================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .animate-pulse,
+  .animate-spin {
+    animation: none !important;
+  }
+}
+
+/* Custom rugged theme-aware scrollbar */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #080a0e;
+  background: var(--scrollbar-track);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #232a36;
+  background: var(--scrollbar-thumb);
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #374151;
+  background: var(--scrollbar-thumb-hover);
 }

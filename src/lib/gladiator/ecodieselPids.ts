@@ -33,9 +33,17 @@ export interface EcoDieselSnapshot {
   batteryVolts: number | null;
   odometerMi: number | null;
   odometerSource: string | null;
+  /** Live barometric pressure (kPa) from Mode 01 PID 0x33 for accurate mountain/altitude boost calculation. */
+  baroKpa?: number | null;
 }
 
 export const cToF = (c: number): number => Math.round((c * 9) / 5 + 32);
+
+export function decodeMode01BaroKpa(bytes: number[]): number | null {
+  if (bytes.length < 3 || bytes[0] !== 0x41 || bytes[1] !== 0x33) return null;
+  const kpa = bytes[2];
+  return kpa >= 55 && kpa <= 112 ? kpa : null;
+}
 
 export function decodeMode01Rpm(bytes: number[]): number | null {
   if (bytes.length < 4 || bytes[0] !== 0x41 || bytes[1] !== 0x0c) return null;
@@ -148,7 +156,8 @@ export function decodeStellantisDpfSootPct(bytes: number[]): number | null {
 export async function pollEcoDieselFastFrame(
   session: ElmSession,
   includeSlowDids = true,
-  stage2DeleteMode = false
+  stage2DeleteMode = false,
+  cachedBaroKpa: number | null = null
 ): Promise<EcoDieselSnapshot> {
   const pcm = findModuleById('PCM');
   const tcm = findModuleById('TCM');
@@ -172,9 +181,13 @@ export async function pollEcoDieselFastFrame(
   const iatR = includeSlowDids ? await askFast1('010F') : null;
   const ectR = includeSlowDids ? await askFast1('0105') : null;
   const oilR = includeSlowDids ? await askFast1('015C') : null;
+  const baroR = includeSlowDids ? await askFast1('0133') : null;
   const voltR = includeSlowDids ? await askFast1('0142') : null;
   const dpfP = !stage2DeleteMode && includeSlowDids ? await askMulti('017A') : null;
   const regR = !stage2DeleteMode && includeSlowDids ? await askMulti('018B') : null;
+
+  const liveBaroKpa = baroR?.ok ? decodeMode01BaroKpa(baroR.bytes) : null;
+  const effectiveBaro = liveBaroKpa ?? cachedBaroKpa ?? 101.3;
 
   let batteryVolts = voltR?.ok ? decodeMode01Voltage(voltR.bytes) : null;
   if (batteryVolts === null && includeSlowDids) {
@@ -220,8 +233,8 @@ export async function pollEcoDieselFastFrame(
     ? decodeMode01EgtBank1F(egtR.bytes)
     : { egt1: null, egt2: null, egt3: null, egt4: null };
 
-  const highBoost = boost70R?.ok ? decodeMode01HighRangeBoostPsi(boost70R.bytes) : null;
-  const stdBoost = boostR.ok ? decodeMode01BoostPsi(boostR.bytes) : null;
+  const highBoost = boost70R?.ok ? decodeMode01HighRangeBoostPsi(boost70R.bytes, effectiveBaro) : null;
+  const stdBoost = boostR.ok ? decodeMode01BoostPsi(boostR.bytes, effectiveBaro) : null;
 
   return {
     updatedAt: Date.now(),
@@ -244,5 +257,6 @@ export async function pollEcoDieselFastFrame(
     batteryVolts,
     odometerMi,
     odometerSource,
+    baroKpa: liveBaroKpa ?? cachedBaroKpa,
   };
 }

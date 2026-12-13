@@ -35,6 +35,7 @@ export class ElmSession {
   public capabilities: AdapterCapabilities | null = null;
   public activeBus: BusTarget = 'CAN_C';
   private activeBits: AddressingBits = 11;
+  private forceBusResync = false;
   private currentTxId: string | null = null;
   private currentRxId: string | null = null;
   private isMonitoring = false;
@@ -58,6 +59,10 @@ export class ElmSession {
 
   public get isConnected(): boolean {
     return this.transport.isConnected;
+  }
+
+  public get deviceName(): string {
+    return this.transport.deviceName;
   }
 
   public get monitoring(): boolean {
@@ -105,56 +110,67 @@ export class ElmSession {
       await this.transport.connect();
     }
 
-    this.unsubData = this.transport.onData((chunk) => this.handleIncomingChunk(chunk));
-    this.unsubDisconnect = this.transport.onDisconnect(() => {
-      this.isMonitoring = false;
-      this.ihsViaGateway = false;
-      this.emitLog('warn', 'Adapter link disconnected.');
-      this.events.onDisconnect?.();
-    });
+    try {
+      this.unsubData = this.transport.onData((chunk) => this.handleIncomingChunk(chunk));
+      this.unsubDisconnect = this.transport.onDisconnect(() => {
+        this.isMonitoring = false;
+        this.ihsViaGateway = false;
+        this.emitLog('warn', 'Adapter link disconnected.');
+        this.events.onDisconnect?.();
+      });
 
-    this.emitLog('info', `Opening ${this.transport.deviceName}...`);
+      this.emitLog('info', `Opening ${this.transport.deviceName}...`);
 
-    // Reset & clean ELM framing: Echo OFF, Linefeeds OFF, Spaces OFF, Headers ON, Allow Long (>7B TX), Adaptive Timing 1
-    await this.sendCommand('ATZ', 2500);
-    await this.sendCommand('ATE0', 1000);
-    await this.sendCommand('ATL0', 1000);
-    await this.sendCommand('ATS0', 1000);
-    await this.sendCommand('ATH1', 1000);
-    await this.sendCommand('ATAL', 1000);
-    await this.sendCommand('ATCAF1', 1000);
-    await this.sendCommand('ATCFC1', 1000);
-    await this.sendCommand('ATAT1', 1000);
-    // Generous UDS timeout (~204 ms = 0x32 * 4 ms) so BCM multi-block reads don't clip
-    await this.sendCommand('ATST 32', 1000);
+      // Reset & clean ELM framing: Echo OFF, Linefeeds OFF, Spaces OFF, Headers ON, Allow Long (>7B TX), Adaptive Timing 1
+      await this.sendCommand('ATZ', 2500);
+      await this.sendCommand('ATE0', 1000);
+      await this.sendCommand('ATL0', 1000);
+      await this.sendCommand('ATS0', 1000);
+      await this.sendCommand('ATH1', 1000);
+      await this.sendCommand('ATAL', 1000);
+      await this.sendCommand('ATCAF1', 1000);
+      await this.sendCommand('ATCFC1', 1000);
+      await this.sendCommand('ATAT1', 1000);
+      // Generous UDS timeout (~204 ms = 0x32 * 4 ms) so BCM multi-block reads don't clip
+      await this.sendCommand('ATST 32', 1000);
 
-    const caps = await detectAdapterCapabilities(
-      (cmd, t) => this.sendCommand(cmd, t),
-      this.transport.kind,
-      this.transport.deviceName
-    );
-    this.capabilities = caps;
+      const caps = await detectAdapterCapabilities(
+        (cmd, t) => this.sendCommand(cmd, t),
+        this.transport.kind,
+        this.transport.deviceName
+      );
+      this.capabilities = caps;
 
-    // Set initial bus to CAN-C (500 kbps, 11-bit, Pins 6 & 14)
-    await this.switchBus('CAN_C', 11, true);
+      // Set initial bus to CAN-C (500 kbps, 11-bit, Pins 6 & 14)
+      await this.switchBus('CAN_C', 11, true);
 
-    this.emitLog(
-      'info',
-      `Ready: ${caps.chipFamily} (${caps.atiBanner}) · MS-CAN/CAN-IHS Pins 3&11: ${
-        caps.supportsMsCanPins3And11 ? 'SUPPORTED' : 'NO (Pins 6&14 only)'
-      }`
-    );
+      this.emitLog(
+        'info',
+        `Ready: ${caps.chipFamily} (${caps.atiBanner}) · MS-CAN/CAN-IHS Pins 3&11: ${
+          caps.supportsMsCanPins3And11 ? 'SUPPORTED' : 'NO (Pins 6&14 only)'
+        }`
+      );
 
-    return caps;
+      return caps;
+    } catch (err) {
+      this.capabilities = null;
+      await this.close().catch(() => undefined);
+      throw err;
+    }
   }
 
   public async close(): Promise<void> {
     this.ihsViaGateway = false;
+    this.forceBusResync = false;
+    this.currentTxId = null;
+    this.currentRxId = null;
     if (this.isMonitoring) {
       await this.stopPassiveMonitor().catch(() => undefined);
     }
     this.unsubData?.();
+    this.unsubData = null;
     this.unsubDisconnect?.();
+    this.unsubDisconnect = null;
     await this.transport.disconnect();
   }
 
@@ -273,10 +289,39 @@ export class ElmSession {
     return this.enqueueExclusive(() => this.sendCommandRaw(command, timeoutMs));
   }
 
+  /**
+   * Execute a user-entered manual terminal command exclusively on the FIFO queue,
+   * always invalidating cached TX/RX headers afterwards and marking framing/bus state
+   * for forced resync whenever a reset, protocol, or framing AT/ST command is issued.
+   */
+  public sendManualCommand(command: string, timeoutMs = 2000): Promise<string> {
+    return this.enqueueExclusive(async () => {
+      const normalized = command.trim().toUpperCase();
+      const mutatesFraming = /^(ATZ|ATWS|ATD|ATSP|STP|ATS|ATH|ATCAF|ATCFC|ATAL|ATNL|ATE|ATL)/.test(
+        normalized
+      );
+      try {
+        return await this.sendCommandRaw(command, timeoutMs);
+      } finally {
+        this.currentTxId = null;
+        this.currentRxId = null;
+        if (mutatesFraming) {
+          this.forceBusResync = true;
+        }
+      }
+    });
+  }
+
   private async switchBusRaw(bus: BusTarget, bits: AddressingBits = 11, force = false): Promise<void> {
-    if (!force && this.activeBus === bus && this.activeBits === bits) return;
+    const resync = this.forceBusResync;
+    if (!force && !resync && this.activeBus === bus && this.activeBits === bits) return;
     if (!this.capabilities) {
       throw new Error('Adapter capabilities not initialized.');
+    }
+
+    if (resync) {
+      await this.sendCommandRaw('ATE0', 1000);
+      await this.sendCommandRaw('ATL0', 1000);
     }
 
     const cmds = buildBusSwitchSequence(bus, bits, this.capabilities);
@@ -293,9 +338,14 @@ export class ElmSession {
     await this.sendCommandRaw('ATAL', 1000);
     await this.sendCommandRaw('ATCAF1', 1000);
     await this.sendCommandRaw('ATCFC1', 1000);
+    if (resync) {
+      await this.sendCommandRaw('ATAT1', 1000);
+      await this.sendCommandRaw('ATST 32', 1000);
+    }
 
     this.activeBus = bus;
     this.activeBits = bits;
+    this.forceBusResync = false;
     this.currentTxId = null;
     this.currentRxId = null;
     this.events.onBusChange?.(bus);
@@ -310,6 +360,11 @@ export class ElmSession {
 
   private async restorePrimaryBusRaw(): Promise<void> {
     if (!this.capabilities || !this.transport.isConnected) return;
+    const resync = this.forceBusResync;
+    if (resync) {
+      await this.sendCommandRaw('ATE0', 1000);
+      await this.sendCommandRaw('ATL0', 1000);
+    }
     for (const cmd of buildPrimaryBusRestoreSequence(this.capabilities)) {
       await this.sendCommandRaw(cmd, 1500);
     }
@@ -318,8 +373,13 @@ export class ElmSession {
     await this.sendCommandRaw('ATAL', 1000);
     await this.sendCommandRaw('ATCAF1', 1000);
     await this.sendCommandRaw('ATCFC1', 1000);
+    if (resync) {
+      await this.sendCommandRaw('ATAT1', 1000);
+      await this.sendCommandRaw('ATST 32', 1000);
+    }
     this.activeBus = 'CAN_C';
     this.activeBits = 11;
+    this.forceBusResync = false;
     this.currentTxId = null;
     this.currentRxId = null;
     this.events.onBusChange?.('CAN_C');
@@ -364,8 +424,8 @@ export class ElmSession {
 
   private async targetEndpointRaw(ecu: EcuEndpoint): Promise<void> {
     const bus = this.ihsViaGateway && ecu.bus === 'CAN_IHS' ? 'CAN_C' : ecu.bus;
-    if (this.activeBus !== bus || this.activeBits !== ecu.bits) {
-      await this.switchBusRaw(bus, ecu.bits);
+    if (this.forceBusResync || this.activeBus !== bus || this.activeBits !== ecu.bits) {
+      await this.switchBusRaw(bus, ecu.bits, this.forceBusResync);
     }
 
     if (this.currentTxId === ecu.txId && this.currentRxId === ecu.rxId) {
@@ -445,8 +505,8 @@ export class ElmSession {
    */
   public requestObdBroadcast(hexCmd: string, timeoutMs = 1800): Promise<UdsResponse> {
     return this.enqueueExclusive(async () => {
-      if (this.activeBus !== 'CAN_C' || this.activeBits !== 11) {
-        await this.switchBusRaw('CAN_C', 11);
+      if (this.forceBusResync || this.activeBus !== 'CAN_C' || this.activeBits !== 11) {
+        await this.switchBusRaw('CAN_C', 11, this.forceBusResync);
       }
       if (this.currentTxId !== '7DF' || this.currentRxId !== 'ALL') {
         await this.sendCommandRaw('ATFCSM 0', 1000);
@@ -523,8 +583,8 @@ export class ElmSession {
     this.currentRxId = null;
     await this.sendCommandRaw('ATS0', 1000).catch(() => undefined);
     await this.sendCommandRaw('ATCRA', 1000).catch(() => undefined);
-    if (this.activeBus !== 'CAN_C' || this.activeBits !== 11) {
-      await this.switchBusRaw('CAN_C', 11).catch(() => undefined);
+    if (this.forceBusResync || this.activeBus !== 'CAN_C' || this.activeBits !== 11) {
+      await this.switchBusRaw('CAN_C', 11, this.forceBusResync).catch(() => undefined);
     }
     this.emitLog('info', 'Stopped passive monitor.');
   }
@@ -640,8 +700,8 @@ export class ElmSession {
           this.currentRxId = null;
           await this.sendCommandRaw('ATS0', 1000).catch(() => undefined);
           await this.sendCommandRaw('ATCRA', 1000).catch(() => undefined);
-          if (this.activeBus !== 'CAN_C' || this.activeBits !== 11) {
-            await this.switchBusRaw('CAN_C', 11).catch(() => undefined);
+          if (this.forceBusResync || this.activeBus !== 'CAN_C' || this.activeBits !== 11) {
+            await this.switchBusRaw('CAN_C', 11, this.forceBusResync).catch(() => undefined);
           }
         }
       }

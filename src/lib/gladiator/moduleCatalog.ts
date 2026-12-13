@@ -237,6 +237,18 @@ export function findModuleById(id: string): EcuEndpoint {
   return found;
 }
 
+const PROTOCOL_JARGON_SUFFIX_RE = /\s*\((?:-0x280|\+1(?:\s+Offset)?|CAN-IHS\s+125k|125k)\)/gi;
+
+/**
+ * Format an ECU's display name for UI views.
+ * Strips low-level addressing/bus suffix jargon (`(-0x280)`, `(+1 Offset)`, `(+1)`,
+ * `(CAN-IHS 125k)`, `(125k)`) when `showTechIds` is false while preserving `GLADIATOR_MODULES`.
+ */
+export function formatModuleDisplayName(ecu: EcuEndpoint, showTechIds: boolean): string {
+  if (showTechIds) return ecu.fullName;
+  return ecu.fullName.replace(PROTOCOL_JARGON_SUFFIX_RE, '').trim();
+}
+
 export interface SgwProbeResult {
   state: SgwState;
   sgwAnswered47E: boolean;

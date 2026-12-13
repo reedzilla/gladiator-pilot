@@ -24,12 +24,17 @@ export const GLADIATOR_TIRE_PRESETS = [
 ] as const;
 
 export const GLADIATOR_AXLE_RATIOS = [
+  { label: '3.45 (Optional)', ratio: 3.45 },
   { label: '3.73 (Stock 3.0L EcoDiesel)', ratio: 3.73 },
   { label: '4.10 (Rubicon / Max Tow)', ratio: 4.1 },
   { label: '4.56 Regear (35"–37" EcoDiesel sweet spot)', ratio: 4.56 },
   { label: '4.88 Regear', ratio: 4.88 },
   { label: '5.13 Regear', ratio: 5.13 },
+  { label: '5.38 Regear', ratio: 5.38 },
 ] as const;
+
+/** Modules that require an extra safety confirmation in the raw Expert DID Hex Editor. */
+export const SAFETY_CRITICAL_ECU_IDS = new Set(['PCM', 'ORC', 'ABS', 'EPS', 'TCM', 'SGW']);
 
 /**
  * Compute tire circumference in millimeters from metric (`285/70R17`), flotation (`35`), or measured height.

@@ -9,6 +9,8 @@ export interface SimulatorOptions {
   vehicleSpeedMph?: number;
   /** Battery voltage (set <12.0V to test low-voltage coding lockout) */
   batteryVolts?: number;
+  /** Ambient barometric pressure in kPa for Mode 01 PID 0x33 (default 101 kPa sea-level; lower for mountain altitude) */
+  baroKpa?: number;
   /** Artificial reply latency in ms (default 4ms; pass 0 in tests for microtask speed) */
   replyDelayMs?: number;
   /** Emulate 2020-2023 Continental BCMs that only answer UDS on 29-bit `18DA40F1 -> 18DAF140` (silent on `620`) */
@@ -39,6 +41,7 @@ export class GladiatorSimTransport implements RawTransport {
   public sgwBypassInstalled: boolean;
   public vehicleSpeedMph: number;
   public batteryVolts: number;
+  public baroKpa = 101;
   public bcm29OnlyMode: boolean;
   private replyDelayMs: number;
 
@@ -53,6 +56,7 @@ export class GladiatorSimTransport implements RawTransport {
     this.sgwBypassInstalled = opts.sgwBypassInstalled;
     this.vehicleSpeedMph = opts.vehicleSpeedMph ?? 0;
     this.batteryVolts = opts.batteryVolts ?? 12.6;
+    this.baroKpa = opts.baroKpa ?? 101;
     this.bcm29OnlyMode = opts.bcm29OnlyMode ?? false;
     this.replyDelayMs = opts.replyDelayMs ?? 4;
     this.seedDefaultState();
@@ -564,6 +568,11 @@ export class GladiatorSimTransport implements RawTransport {
         case 0x23: {
           // Diesel Common Rail Fuel Pressure (10 kPa / bit): ~29,500 kPa (~4,278 PSI at idle) -> 2950 = 0x0B86
           return this.formatIsoTpFrames(resolved.rx, [0x41, 0x23, 0x0b, 0x86]);
+        }
+        case 0x33: {
+          // Absolute Barometric Pressure (1 kPa / bit; 101 kPa sea-level default)
+          const kpa = Math.max(0, Math.min(255, Math.round(this.baroKpa)));
+          return this.formatIsoTpFrames(resolved.rx, [0x41, 0x33, kpa]);
         }
         case 0x42: {
           // Control Module Voltage (0.001 V / bit)

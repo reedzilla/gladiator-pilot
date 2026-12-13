@@ -1,4 +1,10 @@
-import { AsBuiltSnapshot, vaultDb } from '../storage/vaultDb';
+import {
+  AsBuiltSnapshot,
+  isSimulatedSnapshot,
+  requestPersistentStorage,
+  SIMULATOR_VIN,
+  vaultDb,
+} from '../storage/vaultDb';
 import { ElmSession } from '../transport/elmSession';
 import { bytesToHex, hexToBytes } from '../transport/isotp';
 import { EcuEndpoint } from '../transport/types';
@@ -7,6 +13,61 @@ import {
   applySurgicalBytePatch,
   writeDidVerifiedCore,
 } from './codingCalibrators';
+
+/**
+ * Decode BCM 0x0130 bytes 0–1 (16-bit big-endian tire circumference in mm) into effective loaded diameter (in).
+ */
+export function decodeTireCircumferenceFromDid0130(hex: string): {
+  circumferenceMm: number;
+  effectiveDiameterIn: number;
+} | null {
+  const b = hexToBytes(hex);
+  if (b.length < 2) return null;
+  const circumferenceMm = (b[0] << 8) | b[1];
+  if (circumferenceMm < 1500 || circumferenceMm > 4000) return null;
+  const effectiveDiameterIn = Math.round((circumferenceMm / (25.4 * Math.PI)) * 100) / 100;
+  return { circumferenceMm, effectiveDiameterIn };
+}
+
+export interface QuickModProfile {
+  id: 'street' | 'overland' | 'trail';
+  label: string;
+  subtitle: string;
+  tpmsFrontPsi: number;
+  tpmsRearPsi: number;
+  fogDropOutDisable: boolean;
+  seatbeltChimeDisabled: boolean;
+}
+
+export const QUICK_MOD_PROFILES: readonly QuickModProfile[] = [
+  {
+    id: 'street',
+    label: 'Street Daily',
+    subtitle: '37/37 PSI · Seatbelt chime ON · Fogs normal',
+    tpmsFrontPsi: 37,
+    tpmsRearPsi: 37,
+    fogDropOutDisable: false,
+    seatbeltChimeDisabled: false,
+  },
+  {
+    id: 'overland',
+    label: 'Overland / Dirt',
+    subtitle: '28/28 PSI · Fogs w/ High Beams ON',
+    tpmsFrontPsi: 28,
+    tpmsRearPsi: 28,
+    fogDropOutDisable: true,
+    seatbeltChimeDisabled: false,
+  },
+  {
+    id: 'trail',
+    label: 'Trail Air-Down',
+    subtitle: '15/15 PSI · Fogs w/ High Beams · Belt chime OFF',
+    tpmsFrontPsi: 15,
+    tpmsRearPsi: 15,
+    fogDropOutDisable: true,
+    seatbeltChimeDisabled: true,
+  },
+] as const;
 
 /**
  * ZF 8HP75 Gear Ratios on the 2021 Gladiator 3.0L EcoDiesel:
@@ -187,7 +248,8 @@ export function encodeComfortDid0132(originalHex: string, next: AuxComfortState)
 /**
  * Seamless 1-Click Safe Apply Pipeline:
  *  1. Reads current live bytes from `ecu` via `0x22 <DID>`
- *  2. Automatically saves original bytes to `vaultDb` as a Factory Baseline if no backup exists yet!
+ *  2. Automatically saves original bytes to `vaultDb` as a VIN-scoped Factory Baseline if none exists yet!
+ *     Strictly isolates Demo Truck (`isSimulated`) snapshots from real trucks and ignores non-baseline scans.
  *  3. Computes patched bytes using `transform(liveHex)`
  *  4. Writes via `0x2E` (`writeDidVerifiedCore`) and verifies `0x22` read-back!
  */
@@ -197,10 +259,13 @@ export function autoBackupAndApplyDid(params: {
   didHex: string;
   vin: string;
   existingSnapshots: AsBuiltSnapshot[];
+  isSimulated?: boolean;
   transform: (currentHex: string) => string;
 }): Promise<{ ok: boolean; detail: string; newHex: string | null; autoBackedUp: boolean }> {
   const { session, ecu, vin, existingSnapshots, transform } = params;
   const cleanDid = params.didHex.replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+  const isSim = params.isSimulated ?? session.transport.kind === 'simulator';
+  const normalizedVin = vin?.trim() || (isSim ? SIMULATOR_VIN : 'UNKNOWN_VIN');
 
   return session.runWriteTransaction(async () => {
     const execute = async () => {
@@ -212,7 +277,7 @@ export function autoBackupAndApplyDid(params: {
           ok: false,
           detail: `Could not read current DID 0x${cleanDid} on ${ecu.shortName}: ${
             readResp.errorReason || 'No response'
-          }. Map this DID in R&D Lab first if your trim uses a different address.`,
+          }. Map this DID in Backups & Lab first if your trim uses a different address.`,
           newHex: null,
           autoBackedUp: false,
         };
@@ -220,16 +285,21 @@ export function autoBackupAndApplyDid(params: {
 
       const currentHex = bytesToHex(readResp.bytes.slice(3));
 
-      // Step 2: Invisible Auto-Backup if not already stored in Vault!
+      // Step 2: VIN-scoped, baseline-only, simulator-isolated Auto-Backup!
       const alreadySaved = existingSnapshots.some(
-        (s) => s.txId === ecu.txId && Boolean(s.dids[cleanDid])
+        (s) =>
+          s.isFactoryBaseline === true &&
+          isSimulatedSnapshot(s) === isSim &&
+          s.vin === normalizedVin &&
+          s.txId === ecu.txId &&
+          Boolean(s.dids[cleanDid])
       );
       let autoBackedUp = false;
       if (!alreadySaved) {
         await vaultDb.snapshots.add({
           createdAt: Date.now(),
-          label: `Auto-Saved Stock ${ecu.shortName} (0x${cleanDid})`,
-          vin: vin || '1C6JJTAM0ML000000',
+          label: `${isSim ? '[Demo] ' : ''}Auto-Saved Stock ${ecu.shortName} (0x${cleanDid})`,
+          vin: normalizedVin,
           ecuId: ecu.id,
           ecuName: ecu.shortName,
           bus: ecu.bus,
@@ -238,9 +308,13 @@ export function autoBackupAndApplyDid(params: {
           rxId: ecu.rxId,
           scheme: ecu.scheme,
           isFactoryBaseline: true,
+          isSimulated: isSim,
           dids: { [cleanDid]: currentHex },
         });
         autoBackedUp = true;
+        if (!isSim) {
+          requestPersistentStorage().catch(() => undefined);
+        }
       }
 
       // Step 3: Compute surgical byte patch

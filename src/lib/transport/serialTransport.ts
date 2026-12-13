@@ -14,6 +14,7 @@ export class SerialTransport implements RawTransport {
   private writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
   private activeBaud = 115200;
   private reading = false;
+  private portDisconnectHandler: (() => void) | null = null;
   private dataListeners = new Set<(chunk: string) => void>();
   private disconnectListeners = new Set<() => void>();
   private decoder = new TextDecoder('utf-8');
@@ -36,9 +37,13 @@ export class SerialTransport implements RawTransport {
     this.port = port;
 
     let connectedBaud: number | null = null;
+    let everOpened = false;
     for (const baudRate of CANDIDATE_BAUD_RATES) {
+      let portOpened = false;
       try {
         await port.open({ baudRate, dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none' });
+        portOpened = true;
+        everOpened = true;
         this.activeBaud = baudRate;
         this.startReadLoop();
         if (!port.writable) throw new Error('Serial port is not writable.');
@@ -53,12 +58,27 @@ export class SerialTransport implements RawTransport {
         }
         await this.closeStreamsOnly();
         await port.close();
-      } catch {
+      } catch (err) {
         try {
           await this.closeStreamsOnly();
           await port.close();
         } catch {
           /* ignore */
+        }
+
+        const errName = (err as { name?: string } | null)?.name ?? '';
+        const isPortOpenFailure =
+          !portOpened &&
+          (errName === 'SecurityError' ||
+            errName === 'InvalidStateError' ||
+            (errName === 'NetworkError' && (!everOpened || baudRate !== 500000)));
+        if (isPortOpenFailure) {
+          this.port = null;
+          const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+          throw new Error(
+            `Could not open serial port (${errName})${detail}. ` +
+              'The COM port may be busy in AlfaOBD / JScan / another browser tab, or you selected the Windows Bluetooth Incoming COM port — try the Outgoing Bluetooth COM port instead.'
+          );
         }
       }
     }
@@ -66,9 +86,12 @@ export class SerialTransport implements RawTransport {
     if (!connectedBaud) {
       this.port = null;
       throw new Error(
-        'Opened serial port, but adapter did not answer ATI/ATZ across 115200 / 38400 / 500000 / 9600 / 57600 baud.'
+        'Opened serial port, but adapter did not answer ATI across 115200 / 38400 / 500000 / 9600 / 57600 baud. ' +
+          'Try the other Outgoing Bluetooth COM port, close JScan/AlfaOBD, and confirm key is in RUN.'
       );
     }
+
+    this.attachPortDisconnectListener(port);
   }
 
   private async probePrompt(timeoutMs: number): Promise<boolean> {
@@ -107,7 +130,13 @@ export class SerialTransport implements RawTransport {
       try {
         while (this.reading) {
           const { value, done } = await reader.read();
-          if (done) break;
+          if (done) {
+            if (this.reading) {
+              this.reading = false;
+              for (const cb of this.disconnectListeners) cb();
+            }
+            break;
+          }
           if (value) {
             const text = this.decoder.decode(value, { stream: true });
             if (text) {
@@ -128,6 +157,28 @@ export class SerialTransport implements RawTransport {
         }
       }
     })();
+  }
+
+  private attachPortDisconnectListener(port: SerialPort): void {
+    this.detachPortDisconnectListener();
+    const target = port as unknown as Partial<EventTarget>;
+    if (typeof target.addEventListener !== 'function') return;
+    const handler = () => {
+      if (this.reading) {
+        this.reading = false;
+        for (const cb of this.disconnectListeners) cb();
+      }
+    };
+    this.portDisconnectHandler = handler;
+    target.addEventListener('disconnect', handler);
+  }
+
+  private detachPortDisconnectListener(): void {
+    if (this.port && this.portDisconnectHandler) {
+      const target = this.port as unknown as Partial<EventTarget>;
+      target.removeEventListener?.('disconnect', this.portDisconnectHandler);
+    }
+    this.portDisconnectHandler = null;
   }
 
   private async closeStreamsOnly(): Promise<void> {
@@ -151,6 +202,7 @@ export class SerialTransport implements RawTransport {
   }
 
   public async disconnect(): Promise<void> {
+    this.detachPortDisconnectListener();
     await this.closeStreamsOnly();
     if (this.port) {
       try {
