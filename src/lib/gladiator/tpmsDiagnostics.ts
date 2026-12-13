@@ -421,6 +421,74 @@ export async function readTpmsRelatedDtcs(
   return out;
 }
 
+export interface TpmsDtcClearResult {
+  ecu: EcuEndpoint;
+  cleared: boolean;
+  detail: string;
+}
+
+/**
+ * Clear stored diagnostic trouble codes from the modules involved in TPMS using UDS
+ * `14 FFFFFF` (ClearDiagnosticInformation — every DTC):
+ *  - BCM on CAN-C: works from the stock port once the SGW write path is open.
+ *  - RF Hub (the TPMS receiver): same reachability rules as readTpmsRelatedDtcs —
+ *    software relay after unlock, or the 12+8 bypass cable with pins 3 & 11 wired.
+ *
+ * ENGINEERING HONESTY: `FFFFFF` wipes EVERY stored code in each module, not only tire ones,
+ * and an active fault (low pressure, dead sensor) sets the light again on the next bus wake /
+ * drive cycle. Clearing memory repairs nothing by itself — it only forgets history.
+ */
+export async function clearTpmsRelatedDtcs(
+  session: ElmSession,
+  bcm: EcuEndpoint,
+  sgwState: SgwState
+): Promise<TpmsDtcClearResult[]> {
+  const out: TpmsDtcClearResult[] = [];
+
+  const clearOne = async (ecu: EcuEndpoint): Promise<TpmsDtcClearResult> => {
+    const resp = await session.requestUds(ecu, '14FFFFFF', 1500);
+    if (!resp.ok) {
+      return { ecu, cleared: false, detail: resp.errorReason || 'No answer' };
+    }
+    if (resp.bytes.length === 0 || resp.bytes[0] !== 0x54) {
+      return {
+        ecu,
+        cleared: false,
+        detail: `Unexpected reply ${toHex(resp.bytes)} — expected positive 54`,
+      };
+    }
+    return { ecu, cleared: true, detail: 'All stored DTCs cleared (positive 54)' };
+  };
+
+  out.push(
+    bcm.bits === 29 || bcm.bus === 'CAN_IHS'
+      ? await session.withBusSafetyRestore(bcm.bus, bcm.bits, () => clearOne(bcm))
+      : await clearOne(bcm)
+  );
+
+  const rfHub = findModuleById('RFH_IHS');
+  if (session.ihsViaGateway) {
+    // Software-unlocked SGW relays CAN-IHS UDS over CAN-C — no 12+8 cable or pins 3 & 11 needed.
+    out.push(await clearOne(rfHub));
+  } else if (!session.capabilities?.supportsMsCanPins3And11) {
+    out.push({
+      ecu: rfHub,
+      cleared: false,
+      detail: 'Needs the vLinker FD+ (this adapter cannot reach the cabin network)',
+    });
+  } else if (sgwState !== 'bypass_active') {
+    out.push({
+      ecu: rfHub,
+      cleared: false,
+      detail: 'Needs the 12+8 bypass cable plugged in',
+    });
+  } else {
+    out.push(await session.withBusSafetyRestore('CAN_IHS', 11, () => clearOne(rfHub)));
+  }
+
+  return out;
+}
+
 const PLACARD_STORAGE_KEY = 'gladiator_tpms_placard';
 
 export function loadTpmsPlacard(): TpmsPlacard {

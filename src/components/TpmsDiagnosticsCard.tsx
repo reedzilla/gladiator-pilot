@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   CircleGauge,
   Clock,
+  Eraser,
   Minus,
   Plus,
   RefreshCw,
@@ -16,6 +17,7 @@ import { decodeMode01SpeedMph } from '../lib/gladiator/ecodieselPids';
 import { findModuleById } from '../lib/gladiator/moduleCatalog';
 import {
   assessTpms,
+  clearTpmsRelatedDtcs,
   compareWithHandGauge,
   CornerKey,
   CornerStatus,
@@ -25,6 +27,7 @@ import {
   readTpmsRelatedDtcs,
   saveTpmsPlacard,
   TPMS_CORNERS,
+  TpmsDtcClearResult,
   TpmsDtcSource,
   TpmsHistory,
   TpmsPlacard,
@@ -144,6 +147,8 @@ export const TpmsDiagnosticsCard: React.FC<TpmsDiagnosticsCardProps> = ({ busBus
 
   const [dtcBusy, setDtcBusy] = useState(false);
   const [dtcSources, setDtcSources] = useState<TpmsDtcSource[] | null>(null);
+  const [clearBusy, setClearBusy] = useState(false);
+  const [clearResults, setClearResults] = useState<TpmsDtcClearResult[] | null>(null);
 
   const historyRef = useRef(new TpmsHistory());
 
@@ -151,12 +156,14 @@ export const TpmsDiagnosticsCard: React.FC<TpmsDiagnosticsCardProps> = ({ busBus
   useEffect(() => {
     historyRef.current.reset();
     setDtcSources(null);
+    setClearResults(null);
     setLive(false);
   }, [session]);
 
   // Clear stale BCM/RFH codes on this card whenever Clear All Faults bumps healthScanRevision
   useEffect(() => {
     setDtcSources(null);
+    setClearResults(null);
   }, [healthScanRevision]);
 
   // Keep "Last updated Xs ago" fresh when a reading exists
@@ -276,6 +283,22 @@ export const TpmsDiagnosticsCard: React.FC<TpmsDiagnosticsCardProps> = ({ busBus
       saveTpmsPlacard(next);
     }
     setPlacardDraft({ frontPsi: String(clamped), rearPsi: String(clamped) });
+  };
+
+  const handleClearCodes = async () => {
+    if (!session || snifferRunning || scanOrClearActive) return;
+    setClearBusy(true);
+    const wasLive = live;
+    setLive(false); // keep the bus quiet while we hop networks and clear
+    try {
+      const results = await clearTpmsRelatedDtcs(session, activeBcm, sgwState);
+      setClearResults(results);
+      // Re-read so the list below shows what is actually still stored.
+      setDtcSources(await readTpmsRelatedDtcs(session, activeBcm, sgwState));
+    } finally {
+      setClearBusy(false);
+      if (wasLive) setLive(true);
+    }
   };
 
   const assessment = useMemo(
@@ -630,16 +653,48 @@ export const TpmsDiagnosticsCard: React.FC<TpmsDiagnosticsCardProps> = ({ busBus
             <span className="font-bold text-slate-100">Fault codes from the TPMS modules</span> —
             every code they hold is listed, not only tire ones. {rfHubAccessCopy}
           </div>
-          <button
-            type="button"
-            onClick={handleReadCodes}
-            disabled={disabled || dtcBusy}
-            className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-sky-500/45 bg-sky-500/15 px-4 py-2 text-xs font-bold text-sky-100 hover:bg-sky-500/25 disabled:opacity-40"
-          >
-            <ScanSearch className={`h-4 w-4 ${dtcBusy ? 'animate-pulse' : ''}`} />
-            {dtcBusy ? 'Reading...' : 'Read Codes'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleReadCodes}
+              disabled={disabled || dtcBusy}
+              className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-sky-500/45 bg-sky-500/15 px-4 py-2 text-xs font-bold text-sky-100 hover:bg-sky-500/25 disabled:opacity-40"
+            >
+              <ScanSearch className={`h-4 w-4 ${dtcBusy ? 'animate-pulse' : ''}`} />
+              {dtcBusy ? 'Reading...' : 'Read Codes'}
+            </button>
+            <button
+              type="button"
+              onClick={handleClearCodes}
+              disabled={disabled || clearBusy || dtcBusy}
+              className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-red-500/45 bg-red-500/10 px-4 py-2 text-xs font-bold text-red-100 hover:bg-red-500/20 disabled:opacity-40"
+            >
+              <Eraser className={`h-4 w-4 ${clearBusy ? 'animate-pulse' : ''}`} />
+              {clearBusy ? 'Clearing...' : 'Clear Stored DTCs'}
+            </button>
+          </div>
         </div>
+
+        {clearResults && (
+          <div className="rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2.5 space-y-1">
+            {clearResults.map((r) => (
+              <div key={r.ecu.id} className="flex flex-wrap items-baseline gap-x-2 text-[11px]">
+                <span
+                  className={`font-mono font-bold ${r.cleared ? 'text-emerald-400' : 'text-slate-500'}`}
+                >
+                  {r.cleared ? 'CLEARED' : 'NOT CLEARED'}
+                </span>
+                <span className="font-bold text-slate-200">{r.ecu.shortName}</span>
+                <span className="text-slate-400">{r.detail}</span>
+              </div>
+            ))}
+            <div className="pt-1 text-[10px] leading-relaxed text-slate-500">
+              UDS 14 FFFFFF wipes every stored code in each module — not just tire ones. An active fault
+              (low pressure, dead sensor) sets the light again on the next drive cycle; clearing memory
+              repairs nothing by itself.
+            </div>
+          </div>
+        )}
 
         {dtcSources?.map((src) => (
           <div

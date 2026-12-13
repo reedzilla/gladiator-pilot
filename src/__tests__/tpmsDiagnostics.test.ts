@@ -3,6 +3,7 @@ import { findModuleById } from '../lib/gladiator/moduleCatalog';
 import { unlockSgwSoftware } from '../lib/gladiator/sgwUnlock';
 import {
   assessTpms,
+  clearTpmsRelatedDtcs,
   compareWithHandGauge,
   decodeTpmsD112,
   readLiveTpms,
@@ -186,5 +187,52 @@ describe('TPMS against the simulated Gladiator', () => {
     expect(stock.session.activeBus).toBe('CAN_C');
 
     await stock.session.close();
+  });
+
+  it('clears stored BCM & RF Hub codes with UDS 14 FFFFFF once the write path is open', async () => {
+    const stock = await boot(false);
+    if (stock.session.capabilities) stock.session.capabilities.supportsMsCanPins3And11 = false;
+    stock.sim.setSimulatedDtcs('749', [[0x55, 0x01, 0x09]]);
+
+    // BCM already holds its seeded B162C-08 from the sim.
+    const before = await readTpmsRelatedDtcs(stock.session, stock.bcm, 'sgw_inline_readonly');
+    expect(before[0].dtcs[0].code.startsWith('B162C')).toBe(true);
+
+    // SGW locked: BCM clear is refused (write path closed) and RF Hub is skipped — nothing cleared.
+    const locked = await clearTpmsRelatedDtcs(stock.session, stock.bcm, 'sgw_inline_readonly');
+    expect(locked[0].cleared).toBe(false);
+    expect(locked[1].cleared).toBe(false);
+
+    const unlocked = await unlockSgwSoftware(stock.session);
+    expect(unlocked.unlocked).toBe(true);
+
+    // RF Hub now answers over the CAN-C relay and holds C1501-09.
+    const mid = await readTpmsRelatedDtcs(stock.session, stock.bcm, 'sgw_software_unlocked');
+    expect(mid[1].reached).toBe(true);
+    expect(mid[1].dtcs[0].code.startsWith('C1501')).toBe(true);
+
+    const res = await clearTpmsRelatedDtcs(stock.session, stock.bcm, 'sgw_software_unlocked');
+    expect(res.map((r) => r.cleared)).toEqual([true, true]);
+
+    // Both modules are empty afterwards and the bus is back on CAN-C.
+    const after = await readTpmsRelatedDtcs(stock.session, stock.bcm, 'sgw_software_unlocked');
+    expect(after[0].dtcs).toHaveLength(0);
+    expect(after[1].dtcs).toHaveLength(0);
+    expect(stock.session.activeBus).toBe('CAN_C');
+
+    await stock.session.close();
+  });
+
+  it('clears RF Hub over direct CAN-IHS with the bypass cable', async () => {
+    const byp = await boot(true);
+    byp.sim.setSimulatedDtcs('749', [[0x55, 0x01, 0x09]]);
+
+    const res = await clearTpmsRelatedDtcs(byp.session, byp.bcm, 'bypass_active');
+    expect(res.map((r) => r.cleared)).toEqual([true, true]);
+
+    const after = await readTpmsRelatedDtcs(byp.session, byp.bcm, 'bypass_active');
+    expect(after[1].dtcs).toHaveLength(0);
+
+    await byp.session.close();
   });
 });
