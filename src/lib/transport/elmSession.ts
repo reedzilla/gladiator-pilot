@@ -313,11 +313,22 @@ export class ElmSession {
   }
 
   /**
+   * Relay mode for CAN-IHS ECUs without the 12+8 cable: when the SGW has been
+   * software-unlocked (UDS 0x27 on 47E), the gateway relays UDS between CAN-C and
+   * CAN-IHS, so IHS endpoints (e.g. Uconnect radio 680→510) can be addressed while
+   * staying on STP 33 / CAN-C instead of switching to the pins-3&11 bus (STP 53),
+   * which is dead on the stock OBD port. Set by GladiatorContext when the software
+   * unlock succeeds; cleared for cable bypass, re-lock, or disconnect.
+   */
+  public ihsViaGateway = false;
+
+  /**
    * Target a specific Gladiator ECU endpoint, configuring `ATSH`, `ATCRA`, and asymmetric ISO-TP Flow Control (`ATFCSH`).
    */
   public async targetEndpoint(ecu: EcuEndpoint): Promise<void> {
-    if (this.activeBus !== ecu.bus || this.activeBits !== ecu.bits) {
-      await this.switchBus(ecu.bus, ecu.bits);
+    const bus = this.ihsViaGateway && ecu.bus === 'CAN_IHS' ? 'CAN_C' : ecu.bus;
+    if (this.activeBus !== bus || this.activeBits !== ecu.bits) {
+      await this.switchBus(bus, ecu.bits);
     }
 
     if (this.currentTxId === ecu.txId && this.currentRxId === ecu.rxId) {

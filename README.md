@@ -27,7 +27,7 @@ Gladiator Pilot implements a **software-based SGW unlock** that authenticates to
 
 1. **Detect SGW state:** The app pings `47E` with a `3E 00` tester-present. If the SGW answers, it is in-line and read-only; if silent, the 12+8 cable is active (`bypass_active`).
 2. **Unlock via `0x27`:** When in-line, Gladiator Pilot sends `27 09` (request seed at security level `0x09`) to `47E`, receives a 4-byte seed, computes the key using a candidate-chain of FCA derivations, and sends `27 0A <key>`. On success (`67 0A`), the SGW transitions to **`sgw_software_unlocked`** and all write services open on CAN-C.
-3. **IHS routing:** Once unlocked, the SGW also gateway-routes CAN-IHS modules (Uconnect `680→510`, HVAC `788→789`, door modules, etc.) back over the stock OBD port — no STP 53 / pins 3 & 11 required for basic reads/writes.
+3. **IHS routing:** Once unlocked, the SGW also gateway-routes CAN-IHS modules (Uconnect `680→510`, HVAC `788→789`, door modules, etc.) back over the stock OBD port — no STP 53 / pins 3 & 11 required for basic reads/writes. This makes the **Uconnect infotainment center** fully accessible without the cable: its DIDs, coding writes, and DTCs are reachable from every ECU selector (DID explorer, calibrators, TrailBox, topology scan). Note the radio itself does not implement `0x27` — the SGW's unlock is what opens the write path to it.
 
 ### Key Algorithm Provenance
 

@@ -34,11 +34,15 @@ async function probeSgwWithSoftwareUnlock(
   elm: ElmSession,
   bcm: EcuEndpoint
 ): Promise<SgwProbeResult> {
+  // Relay mode is only valid while the software unlock holds: reset first so a
+  // cable install (47E silent) or a failed unlock falls back to direct STP 53.
+  elm.ihsViaGateway = false;
   const sgw = await detectSgwState(elm, bcm);
   if (!sgw.sgwAnswered47E) return sgw; // cable bypass or gateway asleep — nothing to unlock
 
   const softwareUnlock = await unlockSgwSoftware(elm);
   if (softwareUnlock.unlocked) {
+    elm.ihsViaGateway = true; // SGW relays CAN-IHS UDS over CAN-C — no 12+8 cable needed
     const levelHex = (softwareUnlock.level ?? 0).toString(16).padStart(2, '0').toUpperCase();
     return {
       ...sgw,

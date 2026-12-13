@@ -124,6 +124,7 @@ export async function scanAllGladiatorModules(
   }
 
   const canIhsTargetList: EcuEndpoint[] = [];
+  const relayList: EcuEndpoint[] = []; // software-unlocked SGW relays these over CAN-C
   for (const ecu of canIhsModules) {
     if (!options.includeCanIhs) {
       idx++;
@@ -134,6 +135,10 @@ export async function scanAllGladiatorModules(
         skippedReason: 'Skipped (CAN-IHS disabled)',
         dtcs: [],
       });
+    } else if (session.ihsViaGateway) {
+      // No 12+8 cable, but the SGW is software-unlocked (UDS 0x27 on 47E): it relays
+      // UDS between CAN-C and CAN-IHS, so these are probed inline — no STP 53 excursion.
+      relayList.push(ecu);
     } else if (!session.capabilities?.supportsMsCanPins3And11) {
       idx++;
       options.onProgress?.(idx, total, ecu);
@@ -146,6 +151,13 @@ export async function scanAllGladiatorModules(
     } else {
       canIhsTargetList.push(ecu);
     }
+  }
+
+  // Relay-probed IHS ECUs stay on CAN-C (the unlocked SGW forwards their UDS) — probe inline.
+  for (const ecu of relayList) {
+    idx++;
+    options.onProgress?.(idx, total, ecu);
+    results.push(await probeOne(ecu));
   }
 
   // Batch all CAN-IHS (Pins 3 & 11 @ 125 kbps) probes into ONE STP 53 excursion with guaranteed finally restore!
@@ -201,11 +213,18 @@ export async function clearAllGladiatorDtcs(
   }
 
   if (canIhs.length > 0) {
-    await session.withBusSafetyRestore('CAN_IHS', 11, async () => {
+    if (session.ihsViaGateway) {
+      // Relay mode: the unlocked SGW forwards clears over CAN-C — skip the STP 53 excursion.
       for (const ecu of canIhs) {
         report.push(await runClearOne(ecu));
       }
-    });
+    } else {
+      await session.withBusSafetyRestore('CAN_IHS', 11, async () => {
+        for (const ecu of canIhs) {
+          report.push(await runClearOne(ecu));
+        }
+      });
+    }
   }
 
   return report;
