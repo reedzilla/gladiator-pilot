@@ -94,8 +94,8 @@ describe('Software SGW Bypass (UDS 0x27 SecurityAccess)', () => {
     await session.close();
   });
 
-  it('routes CAN-IHS ECUs over CAN-C once the SGW is software-unlocked', async () => {
-    const { sim, session } = newSession();
+  it('routes CAN-IHS ECUs over CAN-C once the SGW is software-unlocked (no STP 53 on stock port)', async () => {
+    const { session } = newSession();
     await session.initialize();
 
     const radio = findModuleById('RADIO_IHS'); // 680→510 lives on CAN-IHS (pins 3 & 11)
@@ -106,13 +106,63 @@ describe('Software SGW Bypass (UDS 0x27 SecurityAccess)', () => {
 
     const result = await unlockSgwSoftware(session);
     expect(result.unlocked).toBe(true);
+    expect(session.ihsViaGateway).toBe(true);
 
-    // After unlock: SGW relays IHS traffic over CAN-C (sim routing fallback).
+    // After unlock: SGW relays IHS traffic over CAN-C without switching to STP 53.
     const after = await session.requestUds(radio, '22F190');
     expect(after.ok).toBe(true);
     expect(after.bytes[0]).toBe(0x62);
+    expect(session.activeBus).toBe('CAN_C');
 
     await session.close();
+  });
+
+  it('treats an ISO 14229-1 all-zero seed as already unlocked and aborts immediately on NRC 0x36/0x37 lockouts', async () => {
+    const mockSession = (
+      replies: Array<{ ok: boolean; bytes: number[]; isNegativeResponse?: boolean; nrc?: number }>
+    ) => {
+      let idx = 0;
+      const calls: string[] = [];
+      const stub = {
+        ihsViaGateway: false,
+        requestUds: async (_ecu: unknown, payload: string) => {
+          calls.push(payload);
+          const next = replies[idx++];
+          return {
+            ok: next?.ok ?? false,
+            bytes: next?.bytes ?? [],
+            hex: '',
+            raw: '',
+            isNegativeResponse: next?.isNegativeResponse ?? false,
+            nrc: next?.nrc,
+          };
+        },
+      };
+      return { stub: stub as unknown as ElmSession, calls };
+    };
+
+    // All-zero seed (67 09 00 00 00 00) -> already unlocked, must NOT send a 27 0A key!
+    const zero = mockSession([
+      { ok: true, bytes: [0x50, 0x03, 0x00, 0x32, 0x01, 0xf4] }, // 10 03
+      { ok: true, bytes: [0x67, 0x09, 0x00, 0x00, 0x00, 0x00] }, // 27 09 -> zero seed
+    ]);
+    const zeroRes = await unlockSgwSoftware(zero.stub);
+    expect(zeroRes.unlocked).toBe(true);
+    expect(zeroRes.algorithm).toBe('already-unlocked');
+    expect(zero.stub.ihsViaGateway).toBe(true);
+    expect(zero.calls).toEqual(['10 03', '27 09']);
+
+    // NRC 0x36 (exceededNumberOfAttempts) on key send -> must abort immediately without trying remaining algorithms/levels.
+    const locked = mockSession([
+      { ok: true, bytes: [0x50, 0x03] }, // 10 03
+      { ok: true, bytes: [0x67, 0x09, 0x11, 0x22, 0x33, 0x44] }, // 27 09
+      { ok: false, bytes: [0x7f, 0x27, 0x36], isNegativeResponse: true, nrc: 0x36 }, // 27 0A -> locked out
+    ]);
+    const lockedRes = await unlockSgwSoftware(locked.stub);
+    expect(lockedRes.unlocked).toBe(false);
+    expect(lockedRes.attempts).toHaveLength(1);
+    expect(lockedRes.attempts[0].outcome).toBe('locked_out');
+    expect(locked.calls).toHaveLength(3); // stopped immediately after first NRC 0x36
   });
 
   it('computeSgwKey is deterministic and canWriteThroughSgw gates on the two open states', () => {

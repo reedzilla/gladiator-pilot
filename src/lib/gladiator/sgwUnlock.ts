@@ -114,10 +114,11 @@ export function canWriteThroughSgw(state: SgwState): boolean {
 }
 
 export type SgwUnlockOutcome =
-  | 'accepted' // gateway answered 67 <level+1> — write path open
+  | 'accepted' // gateway answered 67 <level+1> or all-zero seed — write path open
   | 'invalid_key' // NRC 0x35 — wrong derivation, try next candidate
   | 'unsupported_level' // NRC 0x7E/0x12 — level not implemented, try next level
   | 'sequence_error' // NRC 0x24 — seed/key sequencing issue
+  | 'locked_out' // NRC 0x36/0x37 — exceeded attempts or required time delay not expired
   | 'no_response' // gateway silent / timeout
   | 'error'; // any other negative response or malformed reply
 
@@ -140,11 +141,15 @@ export interface SgwUnlockResult {
 /**
  * Run the software SGW unlock handshake against 47E.
  *
- * Per candidate: request a fresh seed (`27 <level>`), derive the key, send it
- * (`27 <level+1> <key>`). NRC handling follows UDS semantics — 0x35 advances to
- * the next derivation (a new seed is required after an invalid key), 0x7E/0x12
- * skips the whole level, and a silent gateway aborts the chain. Idempotent:
- * re-running on an already-unlocked gateway simply re-accepts.
+ * Enters Extended Diagnostic Session (`10 03`) on 47E first (best-effort), then
+ * per candidate requests a fresh seed (`27 <level>`), derives the key, and sends
+ * it (`27 <level+1> <key>`). Handles ISO 14229-1 semantics:
+ *  - All-zero seed = already unlocked at this level (succeeds without sending a key).
+ *  - NRC 0x35 = invalidKey, advance to next derivation.
+ *  - NRC 0x7E/0x12 = level unsupported, advance to next level.
+ *  - NRC 0x36/0x37 = attempt/delay lockout, abort immediately to avoid extending penalty timer.
+ *  - Silent gateway = abort chain.
+ * On success, enables `session.ihsViaGateway = true` so CAN-IHS UDS relays over CAN-C.
  *
  * `opts.algorithms` / `opts.levels` allow tests (and future verified formulas)
  * to inject custom candidates without touching this module's defaults.
@@ -162,6 +167,9 @@ export async function unlockSgwSoftware(
   const timeoutMs = opts.timeoutMs ?? 900;
   const attempts: SgwUnlockAttempt[] = [];
 
+  // Many FCA gateways require Extended Diagnostic Session before 0x27 SecurityAccess (otherwise NRC 0x7F).
+  await session.requestUds(SGW_UNLOCK_TARGET, '10 03', timeoutMs).catch(() => undefined);
+
   for (const level of levels) {
     let levelUnsupported = false;
 
@@ -175,15 +183,34 @@ export async function unlockSgwSoftware(
       );
 
       if (!seedResp.ok) {
-        if (seedResp.isNegativeResponse && (seedResp.nrc === 0x7e || seedResp.nrc === 0x12)) {
+        if (seedResp.isNegativeResponse) {
+          const nrc = seedResp.nrc ?? 0;
+          if (nrc === 0x7e || nrc === 0x12) {
+            attempts.push({
+              level,
+              algorithm: algo.name,
+              outcome: 'unsupported_level',
+              detail: `NRC 0x${hexByte(nrc)} on seed request`,
+            });
+            levelUnsupported = true;
+            break; // level itself is not implemented — try the next level
+          }
+          if (nrc === 0x36 || nrc === 0x37) {
+            attempts.push({
+              level,
+              algorithm: algo.name,
+              outcome: 'locked_out',
+              detail: `NRC 0x${hexByte(nrc)} (${nrc === 0x36 ? 'exceededNumberOfAttempts' : 'requiredTimeDelayNotExpired'})`,
+            });
+            return { unlocked: false, attempts }; // abort immediately — do not prolong lockout timer
+          }
           attempts.push({
             level,
             algorithm: algo.name,
-            outcome: 'unsupported_level',
-            detail: `NRC 0x${hexByte(seedResp.nrc ?? 0)} on seed request`,
+            outcome: 'error',
+            detail: `NRC 0x${hexByte(nrc)} on seed request`,
           });
-          levelUnsupported = true;
-          break; // level itself is not implemented — try the next level
+          return { unlocked: false, attempts };
         }
         attempts.push({
           level,
@@ -194,7 +221,7 @@ export async function unlockSgwSoftware(
         return { unlocked: false, attempts }; // gateway gone — abort chain
       }
 
-      const seedBytes = seedResp.bytes.slice(2); // strip 0x67 + level echo
+      const seedBytes = seedResp.bytes[0] === 0x67 ? seedResp.bytes.slice(2) : [];
       if (seedBytes.length === 0) {
         attempts.push({
           level,
@@ -203,6 +230,18 @@ export async function unlockSgwSoftware(
           detail: 'Seed response carried no seed bytes',
         });
         return { unlocked: false, attempts };
+      }
+
+      // ISO 14229-1: an all-zero seed means the ECU is already unlocked at this security level.
+      if (seedBytes.every((b) => b === 0)) {
+        session.ihsViaGateway = true;
+        attempts.push({
+          level,
+          algorithm: 'already-unlocked',
+          outcome: 'accepted',
+          detail: 'Zero seed — SGW already unlocked',
+        });
+        return { unlocked: true, level, algorithm: 'already-unlocked', attempts };
       }
 
       // 2) Key send — even sub-function with derived key bytes.
@@ -215,6 +254,7 @@ export async function unlockSgwSoftware(
       );
 
       if (keyResp.ok && keyResp.bytes[0] === 0x67 && keyResp.bytes[1] === level + 1) {
+        session.ihsViaGateway = true;
         attempts.push({ level, algorithm: algo.name, outcome: 'accepted' });
         return { unlocked: true, level, algorithm: algo.name, attempts };
       }
@@ -225,11 +265,20 @@ export async function unlockSgwSoftware(
           attempts.push({ level, algorithm: algo.name, outcome: 'invalid_key', detail: 'NRC 0x35 invalidKey' });
         } else if (nrc === 0x24) {
           attempts.push({ level, algorithm: algo.name, outcome: 'sequence_error', detail: 'NRC 0x24 requestSequenceError' });
+        } else if (nrc === 0x36 || nrc === 0x37) {
+          attempts.push({
+            level,
+            algorithm: algo.name,
+            outcome: 'locked_out',
+            detail: `NRC 0x${hexByte(nrc)} (${nrc === 0x36 ? 'exceededNumberOfAttempts' : 'requiredTimeDelayNotExpired'})`,
+          });
+          return { unlocked: false, attempts }; // abort immediately — do not prolong lockout timer
         } else {
           attempts.push({ level, algorithm: algo.name, outcome: 'error', detail: `NRC 0x${hexByte(nrc)} on key send` });
         }
       } else {
         attempts.push({ level, algorithm: algo.name, outcome: 'no_response', detail: 'SGW silent on key send' });
+        return { unlocked: false, attempts };
       }
     }
 

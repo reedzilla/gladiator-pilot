@@ -450,9 +450,9 @@ export class GladiatorSimTransport implements RawTransport {
 
   private resolveResponderId(tx: string): { rx: string; bus: BusTarget } | null {
     // Stock OBD port (SGW In-Line) has NO physical wiring to Pins 3 & 11 (CAN-IHS)!
-    // Exception: a software-unlocked SGW gateway-routes IHS modules back over CAN-C,
-    // so STP 53 queries are answered through the open write path (no cable needed).
-    if (!this.sgwBypassInstalled && !this.sgwUnlocked && this.activeBus === 'CAN_IHS') {
+    // Even after software SGW unlock, pins 3 & 11 remain physically dead — relayed
+    // CAN-IHS UDS traffic must stay on CAN-C (STP 33), handled by the relay check below.
+    if (!this.sgwBypassInstalled && this.activeBus === 'CAN_IHS') {
       return null;
     }
 

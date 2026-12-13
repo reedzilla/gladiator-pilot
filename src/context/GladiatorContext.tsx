@@ -142,28 +142,20 @@ export const GladiatorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, []);
 
-  const [liveSenderOn, setLiveSenderOnState] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('gladiator_live_sender') === 'true';
-    } catch {
-      return false;
-    }
-  });
-
-  const setLiveSenderOn = useCallback((on: boolean) => {
-    setLiveSenderOnState(on);
-    try {
-      localStorage.setItem('gladiator_live_sender', String(on));
-    } catch {
-      // Ignore private browsing storage failures
-    }
-  }, []);
+  // Session-scoped (never persisted across sessions via localStorage) so enabling the sender in
+  // Demo Truck mode cannot auto-fire background BCM 0x2E writes upon connecting to a real truck.
+  const [liveSenderOn, setLiveSenderOnState] = useState<boolean>(false);
 
   const [liveSenderStatus, setLiveSenderStatus] = useState<{
     ok: boolean;
     detail: string;
     ticks: number;
   } | null>(null);
+
+  const setLiveSenderOn = useCallback((on: boolean) => {
+    setLiveSenderOnState(on);
+    if (!on) setLiveSenderStatus(null);
+  }, []);
 
   const [snifferRunning, setSnifferRunning] = useState(false);
   const [snifferFrames, setSnifferFrames] = useState<SniffedCanFrame[]>([]);
@@ -239,8 +231,20 @@ export const GladiatorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     []
   );
 
+  const handleUnexpectedDisconnect = useCallback(() => {
+    setSession(null);
+    setSimTransport(null);
+    setCapabilities(null);
+    setSgwProbe(null);
+    setSnifferRunning(false);
+    setLiveSenderOnState(false);
+    setLiveSenderStatus(null);
+    setActiveBus('CAN_C');
+  }, []);
+
   const disconnect = useCallback(async () => {
     setSnifferRunning(false);
+    setLiveSenderOnState(false);
     setLiveSenderStatus(null);
     if (session) {
       await session.close().catch(() => undefined);
@@ -262,11 +266,7 @@ export const GladiatorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         onLog: appendLog,
         onMonitorFrame: handleMonitorFrame,
         onBusChange: setActiveBus,
-        onDisconnect: () => {
-          setSession(null);
-          setCapabilities(null);
-          setSnifferRunning(false);
-        },
+        onDisconnect: handleUnexpectedDisconnect,
       });
       await bootstrapSession(elm, null);
     } catch (err) {
@@ -274,7 +274,7 @@ export const GladiatorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     } finally {
       setConnecting(false);
     }
-  }, [appendLog, bootstrapSession, disconnect, handleMonitorFrame, session]);
+  }, [appendLog, bootstrapSession, disconnect, handleMonitorFrame, handleUnexpectedDisconnect, session]);
 
   const connectSerial = useCallback(async () => {
     setConnecting(true);
@@ -286,11 +286,7 @@ export const GladiatorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         onLog: appendLog,
         onMonitorFrame: handleMonitorFrame,
         onBusChange: setActiveBus,
-        onDisconnect: () => {
-          setSession(null);
-          setCapabilities(null);
-          setSnifferRunning(false);
-        },
+        onDisconnect: handleUnexpectedDisconnect,
       });
       await bootstrapSession(elm, null);
     } catch (err) {
@@ -298,7 +294,7 @@ export const GladiatorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     } finally {
       setConnecting(false);
     }
-  }, [appendLog, bootstrapSession, disconnect, handleMonitorFrame, session]);
+  }, [appendLog, bootstrapSession, disconnect, handleMonitorFrame, handleUnexpectedDisconnect, session]);
 
   const connectSimulator = useCallback(
     async (bypassInstalled = false) => {
@@ -342,43 +338,72 @@ export const GladiatorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (v !== null) setBatteryVolts(v);
   }, [session]);
 
+  const lastSpeedUpdateAtRef = useRef<number>(0);
   const updateLiveVitals = useCallback((volts: number | null, mph: number | null) => {
     if (volts !== null) setBatteryVolts(volts);
-    if (mph !== null) setSpeedMph(mph);
+    if (mph !== null) {
+      lastSpeedUpdateAtRef.current = Date.now();
+      setSpeedMph(mph);
+    }
   }, []);
 
-  // v7 live-feature sender (TurnCam / Nav-in-Motion): while enabled and the SGW write path is
-  // open, re-assert BCM 0x0132 byte 7 status every 2 s. The config bits persist in the ECU; this
-  // only drives the "live" half a Tazer-style module would otherwise own on the CAN bus. Speed is
-  // mirrored into a ref so polling views (Cockpit) keep feeding it without re-arming the interval.
+  // v7 live-feature sender (TurnCam / Nav-in-Motion): while enabled, not sniffing, and the SGW
+  // write path is open, check BCM 0x0132 byte 7 every 2 s and write only when status changes.
+  // Speed and voltage are mirrored into refs so polling views (Cockpit) feed them without
+  // re-arming the interval; when Cockpit is unmounted, tickLiveFeatures falls back to Mode 01 0D.
   const speedMphRef = useRef<number | null>(speedMph);
   useEffect(() => {
     speedMphRef.current = speedMph;
   }, [speedMph]);
 
-  const liveTickInFlightRef = useRef(false);
-  useWakeLock(liveSenderOn && Boolean(session));
+  const batteryVoltsRef = useRef<number | null>(batteryVolts);
   useEffect(() => {
-    if (!liveSenderOn || !session) return;
-    if (!canWriteThroughSgw(sgwProbe?.state ?? 'unknown')) return;
+    batteryVoltsRef.current = batteryVolts;
+  }, [batteryVolts]);
+
+  const liveTickInFlightRef = useRef(false);
+  const liveSenderActive =
+    liveSenderOn &&
+    Boolean(session) &&
+    !snifferRunning &&
+    canWriteThroughSgw(sgwProbe?.state ?? 'unknown');
+
+  useWakeLock(liveSenderActive);
+  useEffect(() => {
+    if (!liveSenderActive || !session) return;
+    let cancelled = false;
     const timer = setInterval(async () => {
-      if (liveTickInFlightRef.current) return; // previous tick still in flight — skip, never overlap
+      if (cancelled || liveTickInFlightRef.current) return; // previous tick still in flight — skip, never overlap
       liveTickInFlightRef.current = true;
       try {
-        const res = await tickLiveFeatures(session, activeBcm, () => speedMphRef.current);
-        setLiveSenderStatus((prev) => ({
-          ok: res.ok,
-          detail: res.detail,
-          ticks: (prev?.ticks ?? 0) + 1,
-        }));
+        const res = await tickLiveFeatures(session, activeBcm, () => speedMphRef.current, {
+          getBatteryVolts: () => batteryVoltsRef.current,
+          isSpeedStale: () => Date.now() - lastSpeedUpdateAtRef.current > 2500,
+          onSpeedSample: (mph) => {
+            if (!cancelled) {
+              lastSpeedUpdateAtRef.current = Date.now();
+              setSpeedMph(mph);
+            }
+          },
+        });
+        if (!cancelled) {
+          setLiveSenderStatus((prev) => ({
+            ok: res.ok,
+            detail: res.detail,
+            ticks: (prev?.ticks ?? 0) + (res.ok && res.wrote ? 1 : 0),
+          }));
+        }
       } catch {
         // Non-fatal: the next tick retries
       } finally {
         liveTickInFlightRef.current = false;
       }
     }, 2000);
-    return () => clearInterval(timer);
-  }, [activeBcm, liveSenderOn, session, sgwProbe]);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeBcm, liveSenderActive, session]);
 
   const startSniffer = useCallback(
     async (bus: BusTarget, filterCanId?: string) => {

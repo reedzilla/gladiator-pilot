@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { findModuleById } from '../lib/gladiator/moduleCatalog';
+import { unlockSgwSoftware } from '../lib/gladiator/sgwUnlock';
 import {
   assessTpms,
   compareWithHandGauge,
@@ -167,5 +168,23 @@ describe('TPMS against the simulated Gladiator', () => {
     // Bus is back on CAN-C afterwards: a normal BCM read still works.
     const after = await readLiveTpms(byp.session, byp.bcm);
     expect(after.kind).toBe('ok');
+  });
+
+  it('reads RF Hub codes over CAN-C relay when SGW is software-unlocked even without pins 3&11 hardware', async () => {
+    const stock = await boot(false);
+    if (stock.session.capabilities) stock.session.capabilities.supportsMsCanPins3And11 = false;
+    stock.sim.setSimulatedDtcs('749', [[0x55, 0x01, 0x09]]);
+
+    const unlocked = await unlockSgwSoftware(stock.session);
+    expect(unlocked.unlocked).toBe(true);
+
+    const sources = await readTpmsRelatedDtcs(stock.session, stock.bcm, 'sgw_software_unlocked');
+    expect(sources[0].reached).toBe(true);
+    expect(sources[1].reached).toBe(true);
+    expect(sources[1].dtcs).toHaveLength(1);
+    expect(sources[1].dtcs[0].code.startsWith('C1501')).toBe(true);
+    expect(stock.session.activeBus).toBe('CAN_C');
+
+    await stock.session.close();
   });
 });
