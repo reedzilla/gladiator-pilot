@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  DownloadCloud,
   Gauge,
   Loader2,
   Radio,
@@ -21,6 +22,7 @@ import { ToastStack } from './components/ToastStack';
 import { TopologyDtcView } from './components/TopologyDtcView';
 import { TrailBoxView } from './components/TrailBoxView';
 import { GladiatorProvider, TabId, useGladiator } from './context/GladiatorContext';
+import { applyPwaUpdate, onPwaUpdateAvailable } from './lib/pwaUpdate';
 
 const TABS: Array<{
   id: TabId;
@@ -39,6 +41,8 @@ const ShellContent: React.FC = () => {
   const {
     activeTab,
     setActiveTab,
+    session,
+    simTransport,
     toasts,
     dismissToast,
     activeOverrides,
@@ -56,6 +60,15 @@ const ShellContent: React.FC = () => {
 
   const [releasingOverrides, setReleasingOverrides] = useState(false);
   const [stoppingSniffer, setStoppingSniffer] = useState(false);
+  const [pwaUpdateReady, setPwaUpdateReady] = useState(false);
+  const [pwaBannerDismissed, setPwaBannerDismissed] = useState(false);
+
+  useEffect(() => {
+    return onPwaUpdateAvailable((ready) => {
+      setPwaUpdateReady(ready);
+      if (ready) setPwaBannerDismissed(false);
+    });
+  }, []);
 
   const handleReleaseAll = async () => {
     if (releasingOverrides) return;
@@ -86,8 +99,14 @@ const ShellContent: React.FC = () => {
     }
   };
 
+  const showPwaUpdateBanner = pwaUpdateReady && !pwaBannerDismissed;
+  const isRealTruckSession = Boolean(session && !simTransport);
+
   const hasGlobalBanners =
-    activeOverrides.length > 0 || snifferRunning || lastDisconnectNotice !== null;
+    showPwaUpdateBanner ||
+    activeOverrides.length > 0 ||
+    snifferRunning ||
+    lastDisconnectNotice !== null;
 
   return (
     <div
@@ -110,6 +129,44 @@ const ShellContent: React.FC = () => {
       {/* Persistent Global Safety & Link Status Banners */}
       {hasGlobalBanners && (
         <section aria-label="Global vehicle safety and status alerts" className="divide-y divide-slate-800/80">
+          {/* 1-Tap PWA Update Ready Banner */}
+          {showPwaUpdateBanner && (
+            <div
+              role="status"
+              className="border-b border-emerald-500/55 bg-gradient-to-r from-emerald-950/90 via-sky-950/80 to-emerald-950/90"
+            >
+              <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5 py-2.5 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]">
+                <div className="flex min-w-0 items-center gap-2.5 text-xs text-emerald-100">
+                  <DownloadCloud className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
+                  <span className="leading-snug">
+                    <strong className="font-extrabold">New Gladiator Pilot Update Ready</strong>
+                    {isRealTruckSession
+                      ? ' — reload when parked (saved Vault backups stay intact).'
+                      : ' — tap to refresh now (saved Vault backups stay intact).'}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={applyPwaUpdate}
+                    className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-emerald-400/80 bg-emerald-500/25 px-3.5 py-2 text-xs font-extrabold text-emerald-100 transition hover:bg-emerald-500/35"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Reload to Update</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPwaBannerDismissed(true)}
+                    aria-label="Dismiss update banner"
+                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-emerald-500/40 bg-emerald-950/60 text-emerald-200 transition hover:bg-emerald-900/60 hover:text-emerald-100"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Active Trail Box 0x2F Overrides Banner */}
           {activeOverrides.length > 0 && (
             <div

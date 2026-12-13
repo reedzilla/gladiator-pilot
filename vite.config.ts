@@ -4,6 +4,8 @@ import tailwindcss from '@tailwindcss/vite';
 import basicSsl from '@vitejs/plugin-basic-ssl';
 import fs from 'node:fs';
 
+import path from 'node:path';
+
 // Windows build workaround: esbuild.exe fails to delete its own large-payload temp
 // files under %LOCALAPPDATA%\Temp on some machines (DeleteFile -> ACCESS_DENIED,
 // deterministic; node's fs.unlink there is fine). Redirecting TMP/TEMP to a
@@ -16,11 +18,30 @@ if (process.platform === 'win32') {
   process.env.TEMP = localTmp;
 }
 
+function stampServiceWorkerPlugin() {
+  return {
+    name: 'stamp-service-worker',
+    apply: 'build' as const,
+    closeBundle() {
+      const swPath = path.resolve(process.cwd(), 'dist', 'sw.js');
+      if (!fs.existsSync(swPath)) return;
+      const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
+      const raw = fs.readFileSync(swPath, 'utf8');
+      const stamped = raw.replace(
+        /const CACHE_NAME = 'gladiator-pilot-[^']+';/,
+        `const CACHE_NAME = 'gladiator-pilot-${stamp}';`
+      );
+      fs.writeFileSync(swPath, stamped, 'utf8');
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => ({
   base: './',
   plugins: [
     react(),
     tailwindcss(),
+    stampServiceWorkerPlugin(),
     ...(mode === 'https' ? [basicSsl()] : []),
   ],
   build: {
