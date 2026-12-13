@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Camera,
   Check,
   ChevronDown,
   ChevronUp,
@@ -35,7 +36,13 @@ import {
   encodeComfortDid0132,
   encodeLightingDid0131,
   LightingConfigState,
+  SPLASH_THEME_OPTIONS,
 } from '../lib/gladiator/modProfiles';
+import {
+  decodeLiveFeatureConfig,
+  encodeLiveFeatureConfig,
+  LiveFeatureConfig,
+} from '../lib/gladiator/liveFeatures';
 import { bytesToHex, hexToBytes } from '../lib/transport/isotp';
 import { OfflineLinkBanner } from './OfflineLinkBanner';
 import { VehConfigDiscoveryPanel } from './VehConfigDiscoveryPanel';
@@ -83,6 +90,9 @@ export const CodingCalibratorView: React.FC = () => {
     snapshots,
     refreshVault,
     snifferRunning,
+    liveSenderOn,
+    setLiveSenderOn,
+    liveSenderStatus,
   } = useGladiator();
 
   // Tire, Axle & TPMS user-friendly controls
@@ -104,6 +114,14 @@ export const CodingCalibratorView: React.FC = () => {
   const [comfort, setComfort] = useState<AuxComfortState>({
     auxSwitchBankEnabled: false,
     seatbeltChimeDisabled: false,
+    cargoCamEnabled: false,
+    splashThemeId: 0,
+    auxMomentary: [false, false, false, false],
+    auxBatteryPowered: [false, false, false, false],
+  });
+  const [liveFeatures, setLiveFeatures] = useState<LiveFeatureConfig>({
+    turnCamEnabled: false,
+    navInMotionEnabled: false,
   });
 
   // Feedback toast + busy state
@@ -164,7 +182,9 @@ export const CodingCalibratorView: React.FC = () => {
 
         const r0132 = await session.requestUds(bcmEcu, '220132', 1400);
         if (r0132.ok && r0132.bytes.length >= 7) {
-          setComfort(decodeComfortDid0132(bytesToHex(r0132.bytes.slice(3))));
+          const hex0132 = bytesToHex(r0132.bytes.slice(3));
+          setComfort(decodeComfortDid0132(hex0132));
+          setLiveFeatures(decodeLiveFeatureConfig(hex0132));
         }
       };
 
@@ -283,6 +303,26 @@ export const CodingCalibratorView: React.FC = () => {
         vin: vin || '1C6JJTAM0ML000000',
         existingSnapshots: snapshots,
         transform: (cur) => encodeComfortDid0132(cur, comfort),
+      });
+      await refreshVault();
+      setFeedback({ ok: res.ok, text: res.detail });
+    } finally {
+      setBusyCard(null);
+    }
+  };
+
+  const handleApplyLiveFeatures = async () => {
+    if (!session) return;
+    setBusyCard('live');
+    setFeedback(null);
+    try {
+      const res = await autoBackupAndApplyDid({
+        session,
+        ecu: bcmEcu,
+        didHex: '0132',
+        vin: vin || '1C6JJTAM0ML000000',
+        existingSnapshots: snapshots,
+        transform: (cur) => encodeLiveFeatureConfig(cur, liveFeatures),
       });
       await refreshVault();
       setFeedback({ ok: res.ok, text: res.detail });
@@ -798,12 +838,98 @@ export const CodingCalibratorView: React.FC = () => {
               onChange={(v) => setComfort({ ...comfort, auxSwitchBankEnabled: v })}
             />
 
+            <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+              <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                Aux 1–4 Trigger &amp; Power (menu appears in Uconnect when bank is enabled)
+              </div>
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="w-12 text-xs font-bold text-slate-300">Aux {i + 1}</span>
+                  <div className="flex overflow-hidden rounded-lg border border-slate-700">
+                    {([false, true] as const).map((momentary) => (
+                      <button
+                        key={String(momentary)}
+                        type="button"
+                        onClick={() =>
+                          setComfort({
+                            ...comfort,
+                            auxMomentary: (comfort.auxMomentary ?? []).map((m, j) =>
+                              j === i ? momentary : m
+                            ),
+                          })
+                        }
+                        className={`px-2 py-1 text-[10px] font-bold transition ${
+                          (comfort.auxMomentary?.[i] ?? false) === momentary
+                            ? 'bg-orange-500/30 text-orange-100'
+                            : 'bg-slate-900 text-slate-500 hover:text-slate-300'
+                        }`}
+                      >
+                        {momentary ? 'Momentary' : 'Latching'}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex overflow-hidden rounded-lg border border-slate-700">
+                    {([false, true] as const).map((battery) => (
+                      <button
+                        key={String(battery)}
+                        type="button"
+                        onClick={() =>
+                          setComfort({
+                            ...comfort,
+                            auxBatteryPowered: (comfort.auxBatteryPowered ?? []).map((s, j) =>
+                              j === i ? battery : s
+                            ),
+                          })
+                        }
+                        className={`px-2 py-1 text-[10px] font-bold transition ${
+                          (comfort.auxBatteryPowered?.[i] ?? false) === battery
+                            ? 'bg-sky-500/30 text-sky-100'
+                            : 'bg-slate-900 text-slate-500 hover:text-slate-300'
+                        }`}
+                      >
+                        {battery ? 'Battery' : 'Ignition'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+
             <RockerToggle
               label="Trail Seatbelt Chime Silence"
               hint="Mutes repetitive chime during low-speed off-road spotting (dash icon stays active)"
               checked={comfort.seatbeltChimeDisabled}
               onChange={(v) => setComfort({ ...comfort, seatbeltChimeDisabled: v })}
             />
+
+            <RockerToggle
+              label="Front / Cargo Camera Input Unlock"
+              hint={'Unlocks the hidden second camera input on 7"/8.4" Uconnect (e.g., Z Automotive front cam). Radio reflects it after a reboot.'}
+              checked={comfort.cargoCamEnabled}
+              onChange={(v) => setComfort({ ...comfort, cargoCamEnabled: v })}
+            />
+
+            <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+              <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                Splash Screen / Boot Theme (Uconnect + Cluster)
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {SPLASH_THEME_OPTIONS.map((theme) => (
+                  <button
+                    key={theme.id}
+                    type="button"
+                    onClick={() => setComfort({ ...comfort, splashThemeId: theme.id })}
+                    className={`min-h-[40px] rounded-lg border px-2 text-xs font-bold transition ${
+                      comfort.splashThemeId === theme.id
+                        ? 'border-orange-500/70 bg-orange-500/25 text-orange-100'
+                        : 'border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-600'
+                    }`}
+                  >
+                    {theme.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
 
           <button
@@ -813,6 +939,57 @@ export const CodingCalibratorView: React.FC = () => {
           >
             <UploadCloud className="h-4 w-4" />
             {busyCard === 'comfort' ? 'Saving Convenience Setup...' : 'Apply Aux & Convenience Setup'}
+          </button>
+        </div>
+
+        {/* CARD 5: Tazer-Style Live Features (TurnCam + Nav-in-Motion) */}
+        <div className="uconnect-card flex flex-col justify-between rounded-2xl border border-slate-800/90 p-5 space-y-4">
+          <div className="space-y-3">
+            <div className="flex items-center gap-2">
+              <Camera className="h-4 w-4 text-orange-400" />
+              <h3 className="text-sm font-bold text-slate-100">Tazer-Style Live Features</h3>
+            </div>
+
+            <RockerToggle
+              label="TurnCam (Camera on Turn Signal)"
+              hint="Signals a camera pop-up when you indicate. The config bit persists in the BCM; live re-assertion needs the sender below."
+              checked={liveFeatures.turnCamEnabled}
+              onChange={(v) => setLiveFeatures({ ...liveFeatures, turnCamEnabled: v })}
+            />
+
+            <RockerToggle
+              label="Nav-in-Motion"
+              hint="Keeps navigation/map interaction alive while rolling — the sender asserts motion status above 0.5 mph."
+              checked={liveFeatures.navInMotionEnabled}
+              onChange={(v) => setLiveFeatures({ ...liveFeatures, navInMotionEnabled: v })}
+            />
+
+            <RockerToggle
+              label="Live Sender (Re-assert Every 2 s)"
+              hint="While Gladiator Pilot is open and the screen stays awake, BCM 0x0132 byte 7 status is re-written every 2 seconds. A Tazer module does this 24/7 from hardware; this PWA can only do it while running — config bits persist either way."
+              checked={liveSenderOn}
+              onChange={setLiveSenderOn}
+            />
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-[11px]">
+              {liveSenderStatus ? (
+                <span className={liveSenderStatus.ok ? 'text-emerald-300' : 'text-red-300'}>
+                  {liveSenderStatus.detail} · {liveSenderStatus.ticks} tick
+                  {liveSenderStatus.ticks === 1 ? '' : 's'} sent
+                </span>
+              ) : (
+                <span className="text-slate-500">Sender idle — no ticks yet this session.</span>
+              )}
+            </div>
+          </div>
+
+          <button
+            onClick={handleApplyLiveFeatures}
+            disabled={!writeUnlocked || busyCard !== null}
+            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-orange-500/60 bg-orange-500/25 px-4 text-xs font-bold text-orange-100 transition hover:bg-orange-500/35 disabled:opacity-40"
+          >
+            <UploadCloud className="h-4 w-4" />
+            {busyCard === 'live' ? 'Saving Live Feature Config...' : 'Apply TurnCam / Nav-in-Motion Config'}
           </button>
         </div>
       </div>

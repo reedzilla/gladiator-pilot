@@ -67,6 +67,27 @@ Open `http://localhost:5180` in Chrome or Edge:
 
 1. **Off-Road Gauges (Stock OBD Ready):** Auto-streaming 240° SVG radial arc gauges (RPM, Boost PSI w/ Peak Hold, MPH), Drivetrain Thermal Zone Bars (Coolant, 3.0D Oil, ZF 8HP75 Trans Temp `1E1C`), and the **EcoDiesel Aftertreatment & DPF Flow Pipeline** (EGT 1–4 `0178`, DPF Soot % `1E30`, Differential Backpressure PSI `017A`, Active Regen status `018B`).
 2. **Health Scan:** Grouped system cards (*Powertrain*, *Chassis/4x4*, *Body/Cabin*, *Uconnect*, *Gateway*) with batched `CAN-C` + single-excursion `CAN-IHS` (`STP 53`) fault reading and clearing.
-3. **Truck Mods (SGW Bypass or Software Unlock):** 1-click visual cards for **Tire Size & Axle Gear Calibration** (with GPS speed error & 8HP75 8th-gear RPM calculator), **LED Conversion & Fog Drop-Out**, **Trail Air-Down TPMS Presets**, and **OEM Aux Switches**. Every write automatically backs up the live stock DID to IndexedDB (`vaultDb`), verifies via `0x22` read-back, and supports **1-Tap Restore All to Stock**. Works with either 12+8 cable *or* software SGW unlock (UDS `0x27`).
+3. **Truck Mods (SGW Bypass or Software Unlock):** 1-click visual cards for **Tire Size & Axle Gear Calibration** (with GPS speed error & 8HP75 8th-gear RPM calculator), **LED Conversion & Fog Drop-Out**, **Trail Air-Down TPMS Presets**, and the full v7 Uconnect screen-mod set: **OEM Aux Switch Bank** (per-switch latching/momentary + battery/ignition power), **Cargo-Cam input unlock**, **Splash-theme swap**, and **Tazer-style live features** (TurnCam / Nav-in-Motion) with an in-app 2 s sender. Every write automatically backs up the live stock DID to IndexedDB (`vaultDb`), verifies via `0x22` read-back, and supports **1-Tap Restore All to Stock**. Works with either 12+8 cable *or* software SGW unlock (UDS `0x27`).
 4. **Trail Box:** Backlit 6-gang overland switch pod for live `0x2F` I/O overrides and `0x31` routines with one-tap ECU release (`0x2F .. 00`).
 5. **Backups & Lab:** Direct `0x22` range scanner, byte/bit snapshot diff viewer, JSON Vault export/import, and passive OBD Y-splitter UDS sniffer (`STMA` / `ATMA`).
+
+---
+
+## Uconnect Screen Mods (v7) — BCM Comfort Block `0x0132`
+
+All v7 screen mods ride on a single BCM DID (`0x0132`, comfort/convenience block), so no new addresses are invented and one verified write path covers everything:
+
+| Byte | Bits | Function |
+| ---- | ---- | -------- |
+| 0 | .0 | OEM Aux Switch Bank enable (Uconnect Settings menu) |
+| 1 | .0–.3 | Aux 1–4 trigger: `1` = Momentary, `0` = Latching |
+| 2 | .0–.3 | Aux 1–4 power source: `1` = Battery, `0` = Ignition |
+| 3 | .0 | Trail seatbelt chime silence |
+| 4 | .0–.2 | Splash/boot theme ID (`0` Stock Jeep · `1` Rubicon · `2` Mojave · `3` SRT Performance) |
+| 5 | .0 | Front/Cargo camera input unlock (7"/8.4" radios, e.g. Z Automotive front cam) |
+| 6 | .0–.1 | Live-feature config: `.0` TurnCam · `.1` Nav-in-Motion (persists in the ECU) |
+| 7 | .0–.1 | Live status byte (sender-managed): `.0` TurnCam armed · `.1` nav motion active (> 0.5 mph) |
+
+**Provenance:** FCA does not publish this block. Bit positions for the aux nibbles, theme ID, cargo-cam unlock and live bits are inferred from community coding tools (JScan / AlfaOBD / Tazer menus); the splash-theme enum order follows those tools' listings. Every write is auto-backed up to the Vault and verified via `0x22` read-back like all other calibrations.
+
+**Live sender positioning:** A Tazer/Z Automotive module re-asserts live status 24/7 from hardware on the CAN bus. Gladiator Pilot can only do this while the app is open — enable **Live Sender** in the Coding Lab and the provider holds a screen wake-lock alive, re-writing byte 7 every 2 s (the config bits in byte 6 persist regardless). TurnCam has no lever-state PID source over OBD, so the camera pop-up trigger itself stays with the BCM/radio; this app supplies the persistent-config + live-status half.

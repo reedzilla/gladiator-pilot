@@ -73,8 +73,11 @@ export class GladiatorSimTransport implements RawTransport {
     // 0131: Exterior Lighting Config Block (Bitflags for LED Headlamps, LED Fogs, LED Turns, LED Tails, Fog Drop-Out Disable, DRL)
     this.didStore.set('0131', [0x00, 0x10, 0x04, 0x01, 0x00, 0x00]);
 
-    // 0132: Comfort / Trail / Aux Switch Bank Block (Aux 1-4 Latching/Momentary, Belt Chime, Splash Screen)
-    this.didStore.set('0132', [0x00, 0x03, 0x01, 0x00, 0x02, 0x00]);
+    // 0132: Comfort / Trail / Aux Switch Bank Block — v7 layout (8 bytes):
+    //       b0.0 Aux bank enable · b1.0-3 Aux1-4 momentary(1)/latching(0) · b2.0-3 Aux1-4 battery(1)/ignition(0) power
+    //       b3.0 belt-chime disable · b4.0-2 splash theme ID (seed 0x02 = Mojave) · b5.0 cargo/front cam unlock
+    //       b6 live-feature config bits (TurnCam / Nav-in-Motion, written by Apply) · b7 live status byte (sender-managed)
+    this.didStore.set('0132', [0x00, 0x03, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00]);
 
     // 013A..013F: Realistic 8-byte FCA PowerNet BCM VehConfig 1–6 blocks (mirrored live on CAN IDs 3E8..3EB, 44A, 44C)
     this.didStore.set('013A', [0x55, 0x31, 0xa2, 0x53, 0xb4, 0x0e, 0x51, 0xb8]); // VehConfig 1 (0x3E8)

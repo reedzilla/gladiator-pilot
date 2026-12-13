@@ -5,7 +5,9 @@ import {
   resolveActiveBcm,
   SgwProbeResult,
 } from '../lib/gladiator/moduleCatalog';
-import { unlockSgwSoftware } from '../lib/gladiator/sgwUnlock';
+import { useWakeLock } from '../hooks/useWakeLock';
+import { tickLiveFeatures } from '../lib/gladiator/liveFeatures';
+import { canWriteThroughSgw, unlockSgwSoftware } from '../lib/gladiator/sgwUnlock';
 import {
   DecodedUdsTransaction,
   PassiveUdsSnifferEngine,
@@ -89,6 +91,10 @@ interface GladiatorContextValue {
   stage2DeleteMode: boolean;
   setStage2DeleteMode: (on: boolean) => void;
 
+  liveSenderOn: boolean;
+  setLiveSenderOn: (on: boolean) => void;
+  liveSenderStatus: { ok: boolean; detail: string; ticks: number } | null;
+
   snifferRunning: boolean;
   snifferFrames: SniffedCanFrame[];
   udsTransactions: DecodedUdsTransaction[];
@@ -135,6 +141,29 @@ export const GladiatorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       // Ignore private browsing storage failures
     }
   }, []);
+
+  const [liveSenderOn, setLiveSenderOnState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('gladiator_live_sender') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const setLiveSenderOn = useCallback((on: boolean) => {
+    setLiveSenderOnState(on);
+    try {
+      localStorage.setItem('gladiator_live_sender', String(on));
+    } catch {
+      // Ignore private browsing storage failures
+    }
+  }, []);
+
+  const [liveSenderStatus, setLiveSenderStatus] = useState<{
+    ok: boolean;
+    detail: string;
+    ticks: number;
+  } | null>(null);
 
   const [snifferRunning, setSnifferRunning] = useState(false);
   const [snifferFrames, setSnifferFrames] = useState<SniffedCanFrame[]>([]);
@@ -212,6 +241,7 @@ export const GladiatorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const disconnect = useCallback(async () => {
     setSnifferRunning(false);
+    setLiveSenderStatus(null);
     if (session) {
       await session.close().catch(() => undefined);
     }
@@ -317,6 +347,39 @@ export const GladiatorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (mph !== null) setSpeedMph(mph);
   }, []);
 
+  // v7 live-feature sender (TurnCam / Nav-in-Motion): while enabled and the SGW write path is
+  // open, re-assert BCM 0x0132 byte 7 status every 2 s. The config bits persist in the ECU; this
+  // only drives the "live" half a Tazer-style module would otherwise own on the CAN bus. Speed is
+  // mirrored into a ref so polling views (Cockpit) keep feeding it without re-arming the interval.
+  const speedMphRef = useRef<number | null>(speedMph);
+  useEffect(() => {
+    speedMphRef.current = speedMph;
+  }, [speedMph]);
+
+  const liveTickInFlightRef = useRef(false);
+  useWakeLock(liveSenderOn && Boolean(session));
+  useEffect(() => {
+    if (!liveSenderOn || !session) return;
+    if (!canWriteThroughSgw(sgwProbe?.state ?? 'unknown')) return;
+    const timer = setInterval(async () => {
+      if (liveTickInFlightRef.current) return; // previous tick still in flight — skip, never overlap
+      liveTickInFlightRef.current = true;
+      try {
+        const res = await tickLiveFeatures(session, activeBcm, () => speedMphRef.current);
+        setLiveSenderStatus((prev) => ({
+          ok: res.ok,
+          detail: res.detail,
+          ticks: (prev?.ticks ?? 0) + 1,
+        }));
+      } catch {
+        // Non-fatal: the next tick retries
+      } finally {
+        liveTickInFlightRef.current = false;
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [activeBcm, liveSenderOn, session, sgwProbe]);
+
   const startSniffer = useCallback(
     async (bus: BusTarget, filterCanId?: string) => {
       if (!session) return;
@@ -372,6 +435,9 @@ export const GladiatorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setNightTrailMode,
         stage2DeleteMode,
         setStage2DeleteMode,
+        liveSenderOn,
+        setLiveSenderOn,
+        liveSenderStatus,
         snifferRunning,
         snifferFrames,
         udsTransactions,

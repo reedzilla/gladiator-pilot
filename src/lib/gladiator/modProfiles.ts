@@ -85,23 +85,68 @@ export function encodeLightingDid0131(originalHex: string, next: LightingConfigS
   return h;
 }
 
+/**
+ * OEM splash screen / theme choices (BCM 0x0132 byte 4, bits 0-2). FCA does not publish a DID
+ * map for this block — the enum order is inferred from community coding tools (JScan/AlfaOBD
+ * "Splash Screen" option lists) and the factory Gladiator theme set. If your radio reports a
+ * different ID for a theme, remap it here; nothing else hard-codes these numbers.
+ */
+export const SPLASH_THEME_OPTIONS = [
+  { id: 0, label: 'Stock Jeep' },
+  { id: 1, label: 'Rubicon' },
+  { id: 2, label: 'Mojave' },
+  { id: 3, label: 'SRT Performance' },
+] as const;
+
 export interface AuxComfortState {
+  /** Byte 0 bit 0 — show the OEM Aux Switch 1-4 menu in Uconnect Settings. */
   auxSwitchBankEnabled: boolean;
+  /** Byte 3 bit 0 — disable the seat-belt reminder chime. */
   seatbeltChimeDisabled: boolean;
+  /** Byte 5 bit 0 — unlock the hidden second camera input (front/cargo cam, e.g. Z Automotive). */
+  cargoCamEnabled: boolean;
+  /** Byte 4 bits 0-2 — Uconnect + instrument-cluster boot splash theme (see SPLASH_THEME_OPTIONS). */
+  splashThemeId: number;
+  /** Byte 1 bits 0-3 — Aux 1-4 trigger mode per switch (true = momentary, false = latching). */
+  auxMomentary: boolean[];
+  /** Byte 2 bits 0-3 — Aux 1-4 power source per switch (true = battery always-hot, false = ignition-switched). */
+  auxBatteryPowered: boolean[];
 }
 
+/**
+ * Decode the BCM 0x0132 Comfort/Trail/Aux block. FCA does not publish this DID map; bit positions
+ * are inferred from community coding tools plus the simulator seed comment (v7 extension):
+ *   b0.0 Aux bank enable · b1.0-3 Aux1-4 momentary/latching · b2.0-3 Aux1-4 battery/ignition power
+ *   b3.0 belt-chime disable · b4.0-2 splash theme ID · b5.0 cargo/front camera input unlock
+ * Shorter legacy records decode missing bytes as 0, so pre-v7 (6-byte) ECUs stay compatible.
+ */
 export function decodeComfortDid0132(hex: string): AuxComfortState {
   const b = hexToBytes(hex);
+  const b1 = b[1] ?? 0;
+  const b2 = b[2] ?? 0;
   return {
     auxSwitchBankEnabled: ((b[0] ?? 0) & 0x01) !== 0,
     seatbeltChimeDisabled: ((b[3] ?? 0) & 0x01) !== 0,
+    cargoCamEnabled: ((b[5] ?? 0) & 0x01) !== 0,
+    splashThemeId: (b[4] ?? 0) & 0x07,
+    auxMomentary: [0, 1, 2, 3].map((i) => ((b1 >> i) & 0x01) === 1),
+    auxBatteryPowered: [0, 1, 2, 3].map((i) => ((b2 >> i) & 0x01) === 1),
   };
 }
 
 export function encodeComfortDid0132(originalHex: string, next: AuxComfortState): string {
   let h = originalHex;
   h = applySurgicalBitFlip(h, 0, 0, next.auxSwitchBankEnabled ? 1 : 0);
+  for (let i = 0; i < 4; i++) {
+    h = applySurgicalBitFlip(h, 1, i, (next.auxMomentary?.[i] ?? false) ? 1 : 0);
+    h = applySurgicalBitFlip(h, 2, i, (next.auxBatteryPowered?.[i] ?? false) ? 1 : 0);
+  }
   h = applySurgicalBitFlip(h, 3, 0, next.seatbeltChimeDisabled ? 1 : 0);
+  const theme = Math.max(0, Math.min(7, Math.round(next.splashThemeId ?? 0)));
+  h = applySurgicalBitFlip(h, 4, 0, (theme & 0x01) === 1 ? 1 : 0);
+  h = applySurgicalBitFlip(h, 4, 1, ((theme >> 1) & 0x01) === 1 ? 1 : 0);
+  h = applySurgicalBitFlip(h, 4, 2, ((theme >> 2) & 0x01) === 1 ? 1 : 0);
+  h = applySurgicalBitFlip(h, 5, 0, next.cargoCamEnabled ? 1 : 0);
   return h;
 }
 
