@@ -76,6 +76,20 @@ export class BleTransport implements RawTransport {
 
   public async connect(): Promise<void> {
     if (!navigator.bluetooth) {
+      if (typeof window !== 'undefined' && !window.isSecureContext) {
+        throw new Error(
+          'Web Bluetooth requires a secure HTTPS connection (or localhost). Re-open Gladiator Pilot over HTTPS and try again.'
+        );
+      }
+      const ua = navigator.userAgent || '';
+      const isIos =
+        /iPad|iPhone|iPod/i.test(ua) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      if (isIos) {
+        throw new Error(
+          'Apple blocks Web Bluetooth in Safari, Chrome, and Edge on iOS/iPadOS. Use the Bluefy Web BLE browser on iOS, or use Chrome on Android or Desktop.'
+        );
+      }
       throw new Error(
         'Web Bluetooth is unavailable in this browser. Use Chrome or Edge over localhost or HTTPS.'
       );
@@ -118,10 +132,12 @@ export class BleTransport implements RawTransport {
     }
 
     if (!matchedProfile || !this.txChar) {
+      device.removeEventListener('gattserverdisconnected', this.handleGattDisconnected);
       server.disconnect();
+      this.server = null;
       throw new Error(
         `Connected to "${device.name || 'device'}", but none of the ${BLE_DONGLE_PROFILES.length} OBD UART GATT services were found. ` +
-          'Note: If pairing vLinker FD+ via Bluetooth Classic 3.0 on Windows, choose "USB / BT Serial COM" instead of BLE.'
+          'Note: If pairing vLinker FD+ via Bluetooth Classic 3.0 on Windows, choose "Connect Serial / BT Classic" instead of BLE.'
       );
     }
   }

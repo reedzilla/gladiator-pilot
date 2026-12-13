@@ -1,4 +1,4 @@
-import { AsBuiltSnapshot, vaultDb } from '../storage/vaultDb';
+import { AsBuiltSnapshot, SIMULATOR_VIN, vaultDb } from '../storage/vaultDb';
 import { ElmSession } from '../transport/elmSession';
 import { bytesToHex, hexToBytes } from '../transport/isotp';
 import { BusTarget, EcuEndpoint } from '../transport/types';
@@ -863,7 +863,7 @@ export async function autoLocateVehConfigBlocks(
       .map((b) => `${getBlockSpec(b!.blockKey).label} (0x${b!.canId})`)
       .join(', ');
     warnings.push(
-      `Captured ${unmatched}, but no matching DID appeared in the scanned range. Try a wider BCM scan in Backups & Lab (e.g. 0100–01FF or DE00–DEFF) and run "Match via Vault Snapshot".`
+      `Captured ${unmatched}, but no matching DID appeared in the scanned range. Try a wider BCM scan in Backups & Lab (e.g. 0100–01FF or DE00–DEFF) and run "Quick Match Vault".`
     );
   }
 
@@ -942,16 +942,20 @@ export async function applyVehConfigFeatureChanges(params: {
  */
 export async function saveDiscoverySnapshotToVault(params: {
   ecu: EcuEndpoint;
-  vin: string;
+  vin?: string | null;
   dids: Record<string, string>;
   label?: string;
+  isSimulated?: boolean;
 }): Promise<number | null> {
   const entries = Object.keys(params.dids);
   if (entries.length === 0) return null;
+  const cleanVin = params.vin?.trim() || '';
+  const isSimulated = params.isSimulated ?? cleanVin === SIMULATOR_VIN;
+  const vin = cleanVin || (isSimulated ? SIMULATOR_VIN : 'UNKNOWN_VIN');
   const id = await vaultDb.snapshots.add({
     createdAt: Date.now(),
     label: params.label || `VehConfig Auto-Locate (${entries.length} BCM DIDs)`,
-    vin: params.vin || '1C6JJTAM0ML000000',
+    vin,
     ecuId: params.ecu.id,
     ecuName: params.ecu.shortName,
     bus: params.ecu.bus,
@@ -960,6 +964,7 @@ export async function saveDiscoverySnapshotToVault(params: {
     rxId: params.ecu.rxId,
     scheme: params.ecu.scheme,
     isFactoryBaseline: false,
+    isSimulated,
     dids: params.dids,
   });
   return id ?? null;

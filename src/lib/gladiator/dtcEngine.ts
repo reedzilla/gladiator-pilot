@@ -1,5 +1,5 @@
 import { ElmSession } from '../transport/elmSession';
-import { EcuEndpoint } from '../transport/types';
+import { EcuEndpoint, SgwState } from '../transport/types';
 import { GLADIATOR_MODULES } from './moduleCatalog';
 
 export interface DecodedDtc {
@@ -7,7 +7,9 @@ export interface DecodedDtc {
   ftbHex: string;
   statusByte: number;
   active: boolean;
+  pending: boolean;
   stored: boolean;
+  milOn: boolean;
 }
 
 export interface ModuleScanResult {
@@ -18,6 +20,8 @@ export interface ModuleScanResult {
   softwareId?: string;
   vin?: string;
   dtcs: DecodedDtc[];
+  dtcReadOk?: boolean;
+  dtcReadError?: string;
 }
 
 const DTC_PREFIX = ['P', 'C', 'B', 'U'] as const;
@@ -45,7 +49,9 @@ export function decodeUds1902Dtcs(bytes: number[]): DecodedDtc[] {
       ftbHex,
       statusByte: status,
       active: (status & 0x01) !== 0,
+      pending: (status & 0x04) !== 0,
       stored: (status & 0x08) !== 0,
+      milOn: (status & 0x80) !== 0,
     });
   }
   return list;
@@ -71,14 +77,58 @@ export async function scanAllGladiatorModules(
   options: {
     includeCanIhs: boolean;
     onProgress?: (current: number, total: number, ecu: EcuEndpoint) => void;
+    onModuleResult?: (row: ModuleScanResult) => void;
+    signal?: AbortSignal;
+    sgwState?: SgwState;
   }
 ): Promise<ModuleScanResult[]> {
   const results: ModuleScanResult[] = [];
-  const total = GLADIATOR_MODULES.length;
-  let idx = 0;
+  const pushResult = (row: ModuleScanResult) => {
+    results.push(row);
+    options.onModuleResult?.(row);
+  };
 
   const canCModules = GLADIATOR_MODULES.filter((m) => m.bus === 'CAN_C');
   const canIhsModules = GLADIATOR_MODULES.filter((m) => m.bus === 'CAN_IHS');
+
+  const canIhsTargetList: EcuEndpoint[] = [];
+  const relayList: EcuEndpoint[] = []; // software-unlocked SGW relays these over CAN-C
+  const skippedIhsResults: ModuleScanResult[] = [];
+
+  for (const ecu of canIhsModules) {
+    if (!options.includeCanIhs) {
+      skippedIhsResults.push({
+        ecu,
+        online: false,
+        skippedReason: 'Skipped (CAN-IHS disabled)',
+        dtcs: [],
+      });
+    } else if (session.ihsViaGateway) {
+      // No 12+8 cable, but the SGW is software-unlocked (UDS 0x27 on 47E): it relays
+      // UDS between CAN-C and CAN-IHS, so these are probed inline — no STP 53 excursion.
+      relayList.push(ecu);
+    } else if (options.sgwState === 'sgw_inline_readonly') {
+      skippedIhsResults.push({
+        ecu,
+        online: false,
+        skippedReason:
+          'Stock OBD port has no Pins 3 & 11 wiring (needs 12+8 cable or Software SGW Unlock)',
+        dtcs: [],
+      });
+    } else if (!session.capabilities?.supportsMsCanPins3And11) {
+      skippedIhsResults.push({
+        ecu,
+        online: false,
+        skippedReason: 'Requires vLinker FD+ (Pins 3 & 11 MS-CAN hardware)',
+        dtcs: [],
+      });
+    } else {
+      canIhsTargetList.push(ecu);
+    }
+  }
+
+  const total = Math.max(1, canCModules.length + relayList.length + canIhsTargetList.length);
+  let idx = 0;
 
   const probeOne = async (ecu: EcuEndpoint): Promise<ModuleScanResult> => {
     const ping = await session.requestUds(ecu, '3E00', 900);
@@ -88,6 +138,8 @@ export async function scanAllGladiatorModules(
     let softwareId: string | undefined;
     let vin: string | undefined;
     let dtcs: DecodedDtc[] = [];
+    let dtcReadOk: boolean | undefined;
+    let dtcReadError: string | undefined;
 
     // Some FCA modules ignore 3E00 in default session but answer 22 F1 87 or 19 02 AF directly
     const partResp = await session.requestUds(ecu, '22F187', 1000);
@@ -104,71 +156,53 @@ export async function scanAllGladiatorModules(
       if (vinResp.ok) vin = decodeAsciiDid(vinResp.bytes);
 
       const dtcResp = await session.requestUds(ecu, '1902AF', 1500);
+      dtcReadOk = dtcResp.ok;
       if (dtcResp.ok) {
         dtcs = decodeUds1902Dtcs(dtcResp.bytes);
+      } else {
+        dtcReadError = dtcResp.errorReason || 'No response to 19 02 AF';
       }
     }
 
-    return { ecu, online, partNumber, softwareId, vin, dtcs };
+    return { ecu, online, partNumber, softwareId, vin, dtcs, dtcReadOk, dtcReadError };
   };
 
   for (const ecu of canCModules) {
+    if (options.signal?.aborted) break;
     idx++;
     options.onProgress?.(idx, total, ecu);
     if (ecu.bits === 29) {
       const res = await session.withBusSafetyRestore('CAN_C', 29, () => probeOne(ecu));
-      results.push(res);
+      pushResult(res);
     } else {
-      results.push(await probeOne(ecu));
+      pushResult(await probeOne(ecu));
     }
   }
 
-  const canIhsTargetList: EcuEndpoint[] = [];
-  const relayList: EcuEndpoint[] = []; // software-unlocked SGW relays these over CAN-C
-  for (const ecu of canIhsModules) {
-    if (!options.includeCanIhs) {
-      idx++;
-      options.onProgress?.(idx, total, ecu);
-      results.push({
-        ecu,
-        online: false,
-        skippedReason: 'Skipped (CAN-IHS disabled)',
-        dtcs: [],
-      });
-    } else if (session.ihsViaGateway) {
-      // No 12+8 cable, but the SGW is software-unlocked (UDS 0x27 on 47E): it relays
-      // UDS between CAN-C and CAN-IHS, so these are probed inline — no STP 53 excursion.
-      relayList.push(ecu);
-    } else if (!session.capabilities?.supportsMsCanPins3And11) {
-      idx++;
-      options.onProgress?.(idx, total, ecu);
-      results.push({
-        ecu,
-        online: false,
-        skippedReason: 'Requires vLinker FD+ (Pins 3 & 11 MS-CAN hardware)',
-        dtcs: [],
-      });
-    } else {
-      canIhsTargetList.push(ecu);
+  if (!options.signal?.aborted) {
+    for (const skipped of skippedIhsResults) {
+      pushResult(skipped);
     }
-  }
 
-  // Relay-probed IHS ECUs stay on CAN-C (the unlocked SGW forwards their UDS) — probe inline.
-  for (const ecu of relayList) {
-    idx++;
-    options.onProgress?.(idx, total, ecu);
-    results.push(await probeOne(ecu));
-  }
+    // Relay-probed IHS ECUs stay on CAN-C (the unlocked SGW forwards their UDS) — probe inline.
+    for (const ecu of relayList) {
+      if (options.signal?.aborted) break;
+      idx++;
+      options.onProgress?.(idx, total, ecu);
+      pushResult(await probeOne(ecu));
+    }
 
-  // Batch all CAN-IHS (Pins 3 & 11 @ 125 kbps) probes into ONE STP 53 excursion with guaranteed finally restore!
-  if (canIhsTargetList.length > 0) {
-    await session.withBusSafetyRestore('CAN_IHS', 11, async () => {
-      for (const ecu of canIhsTargetList) {
-        idx++;
-        options.onProgress?.(idx, total, ecu);
-        results.push(await probeOne(ecu));
-      }
-    });
+    // Batch all CAN-IHS (Pins 3 & 11 @ 125 kbps) probes into ONE STP 53 excursion with guaranteed finally restore!
+    if (canIhsTargetList.length > 0 && !options.signal?.aborted) {
+      await session.withBusSafetyRestore('CAN_IHS', 11, async () => {
+        for (const ecu of canIhsTargetList) {
+          if (options.signal?.aborted) break;
+          idx++;
+          options.onProgress?.(idx, total, ecu);
+          pushResult(await probeOne(ecu));
+        }
+      });
+    }
   }
 
   return results;
