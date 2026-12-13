@@ -978,13 +978,7 @@ export const CockpitView: React.FC = () => {
     : VITAL_THRESHOLDS.boostStock;
 
   const recElapsedSec = telemetryRecording
-    ? Math.max(
-        0,
-        Math.floor(
-          (nowMs - (recordedRows.length > 0 ? recordedRows[0].updatedAt : recStartAtRef.current)) /
-            1000
-        )
-      )
+    ? Math.max(0, Math.floor((nowMs - recStartAtRef.current) / 1000))
     : 0;
 
   const handleToggleRecording = () => {
@@ -1008,7 +1002,7 @@ export const CockpitView: React.FC = () => {
         detail: 'Telemetry polling auto-resumed for CSV flight recording.',
       });
     }
-    recStartAtRef.current = recordedRows.length > 0 ? recordedRows[0].updatedAt : Date.now();
+    recStartAtRef.current = Date.now();
     setNowMs(Date.now());
     setTelemetryRecording(true);
   };

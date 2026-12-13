@@ -513,10 +513,13 @@ export const GladiatorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           ecu.bus === 'CAN_IHS' || ecu.bits === 29
             ? await elm.withBusSafetyRestore(ecu.bus, ecu.bits, run)
             : await run();
-        unregisterActiveOverride(macroOverrideKey(macro));
+        // Only clear override tracking once the ECU confirms release; keep unconfirmed overrides
+        // visible in the global safety banner so the driver can retry via Release All.
+        if (ok) {
+          unregisterActiveOverride(macroOverrideKey(macro));
+        }
         return ok;
       } catch {
-        unregisterActiveOverride(macroOverrideKey(macro));
         return false;
       }
     },
@@ -526,36 +529,80 @@ export const GladiatorProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const releaseOverride = useCallback(
     async (macro: SavedUdsMacro): Promise<boolean> => {
       if (!session) {
-        unregisterActiveOverride(macroOverrideKey(macro));
+        pushToast({
+          tone: 'error',
+          title: `Cannot release ${macro.name}`,
+          detail: 'OBD adapter is disconnected. Reconnect or cycle ignition OFF/ON to reset ECU overrides.',
+        });
         return false;
       }
       const ok = await releaseOverrideWithSession(session, macro);
       pushToast({
-        tone: ok ? 'success' : 'warn',
-        title: ok ? `Released ${macro.name}` : `Release sent for ${macro.name}`,
-        detail: ok ? 'ECU control returned to stock (0x2F .. 00).' : 'Check module status on next poll.',
+        tone: ok ? 'success' : 'error',
+        title: ok ? `Released ${macro.name}` : `Release NOT confirmed: ${macro.name}`,
+        detail: ok
+          ? 'ECU control returned to stock (0x2F .. 00).'
+          : 'ECU did not acknowledge 0x2F release — override remains tracked in banner; tap Release All to retry.',
       });
       return ok;
     },
-    [pushToast, releaseOverrideWithSession, session, unregisterActiveOverride]
+    [pushToast, releaseOverrideWithSession, session]
   );
 
   const releaseAllOverrides = useCallback(async () => {
     const current = [...activeOverridesRef.current];
     if (current.length === 0) return;
     if (!session) {
-      setActiveOverrides([]);
+      pushToast({
+        tone: 'error',
+        title: 'Cannot Release Overrides While Disconnected',
+        detail: 'Reconnect your OBD adapter or cycle ignition OFF/ON to return ECUs to stock control.',
+      });
       return;
     }
+    let releasedCount = 0;
+    const failedNames: string[] = [];
     for (const m of current) {
-      await releaseOverrideWithSession(session, m);
+      const ok = await releaseOverrideWithSession(session, m);
+      if (ok) {
+        releasedCount++;
+      } else {
+        failedNames.push(m.name);
+      }
     }
-    pushToast({
-      tone: 'success',
-      title: `Released ${current.length} active override${current.length === 1 ? '' : 's'}`,
-      detail: 'All live 0x2F ECU overrides returned to stock control.',
-    });
+    if (failedNames.length === 0) {
+      pushToast({
+        tone: 'success',
+        title: `Released ${releasedCount} active override${releasedCount === 1 ? '' : 's'}`,
+        detail: 'All live 0x2F ECU overrides confirmed returned to stock control.',
+      });
+    } else {
+      pushToast(
+        {
+          tone: 'error',
+          title:
+            releasedCount > 0
+              ? `Partial Release (${releasedCount}/${current.length} confirmed)`
+              : `Release Failed (${failedNames.length}/${current.length})`,
+          detail: `Still tracked: ${failedNames.join(', ')}. Tap Release All to retry or cycle ignition.`,
+        },
+        7000
+      );
+    }
   }, [pushToast, releaseOverrideWithSession, session]);
+
+  // Explicitly pause CSV flight recording when switching away from Off-Road Gauges
+  // so leaving the tab cannot leave `telemetryRecording` active over an unsampled gap.
+  useEffect(() => {
+    if (activeTab !== 'cockpit' && telemetryRecording) {
+      setTelemetryRecording(false);
+      pushToast({
+        tone: 'info',
+        title: 'CSV Pull Recording Paused',
+        detail: 'Paused while away from Off-Road Gauges to avoid silent log gaps. Return to Gauges to resume or export.',
+      });
+    }
+  }, [activeTab, pushToast, telemetryRecording]);
 
   const resetVehicleSessionState = useCallback((preserveCsvLog: boolean) => {
     healthScanAbortRef.current?.abort();

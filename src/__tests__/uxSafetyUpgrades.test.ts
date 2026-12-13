@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
+import { restoreSnapshotToEcu } from '../lib/gladiator/codingCalibrators';
 import { decodeFallbackDtc, describeJeepDtc } from '../lib/gladiator/dtcDescriptions';
 import { decodeUds1902Dtcs, scanAllGladiatorModules } from '../lib/gladiator/dtcEngine';
 import {
@@ -238,6 +239,44 @@ describe('UX & Safety Hardening Upgrades', () => {
     expect(streamed.length).toBe(17);
     const radio = scan.find((r) => r.ecu.id === 'RADIO_IHS');
     expect(radio?.skippedReason).toContain('Stock OBD');
+
+    await session.close();
+  });
+
+  it('rejects restoreSnapshotToEcu when expectedVin is unknown or mismatches the backup VIN', async () => {
+    const sim = new GladiatorSimTransport({ sgwBypassInstalled: true, replyDelayMs: 0 });
+    const session = new ElmSession(sim);
+    await session.initialize();
+
+    const bcm = findModuleById('BCM_C');
+    const truckASnap = {
+      createdAt: 1000,
+      label: 'Truck A Stock BCM',
+      vin: '1C6JJTAM1ML111111',
+      ecuId: bcm.id,
+      ecuName: bcm.shortName,
+      bus: bcm.bus,
+      bits: bcm.bits,
+      txId: bcm.txId,
+      rxId: bcm.rxId,
+      scheme: bcm.scheme,
+      isFactoryBaseline: true,
+      isSimulated: false,
+      dids: { '0131': 'FF FF FF FF FF FF' },
+    };
+
+    await expect(
+      restoreSnapshotToEcu(session, bcm, truckASnap, true, '1C6JJTAM1ML222222')
+    ).rejects.toThrow(/VIN mismatch/i);
+
+    await expect(
+      restoreSnapshotToEcu(session, bcm, truckASnap, true, null)
+    ).rejects.toThrow(/17-char VIN required/i);
+
+    // Matching VIN succeeds cleanly
+    const simSnap = { ...truckASnap, vin: SIMULATOR_VIN, isSimulated: true, dids: { '0131': '00 10 04 01 00 00' } };
+    const outcomes = await restoreSnapshotToEcu(session, bcm, simSnap, true, SIMULATOR_VIN);
+    expect(outcomes).toHaveLength(0); // already matches stock bytes
 
     await session.close();
   });

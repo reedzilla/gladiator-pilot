@@ -308,8 +308,26 @@ export function restoreSnapshotToEcu(
   session: ElmSession,
   ecu: EcuEndpoint,
   snapshot: AsBuiltSnapshot,
-  skipReadOnlyIdentity = true
+  skipReadOnlyIdentity = true,
+  expectedVin?: string | null
 ): Promise<Array<WriteDidOutcome>> {
+  if (expectedVin !== undefined) {
+    const cleanExpected = expectedVin?.trim().toUpperCase() || '';
+    const cleanSnapVin = snapshot.vin?.trim().toUpperCase() || '';
+    if (cleanExpected.length !== 17 || cleanExpected === 'UNKNOWN_VIN') {
+      return Promise.reject(
+        new Error('Connected vehicle VIN could not be verified (17-char VIN required before restore).')
+      );
+    }
+    if (cleanSnapVin !== cleanExpected) {
+      return Promise.reject(
+        new Error(
+          `Snapshot VIN mismatch: backup belongs to ${cleanSnapVin || 'UNKNOWN'}, connected truck is ${cleanExpected}.`
+        )
+      );
+    }
+  }
+
   return session.runWriteTransaction(async () => {
     const runAll = async (): Promise<Array<WriteDidOutcome>> => {
       const outcomes: WriteDidOutcome[] = [];

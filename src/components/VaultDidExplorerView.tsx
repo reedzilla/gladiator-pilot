@@ -427,9 +427,27 @@ export const VaultDidExplorerView: React.FC = () => {
   const handleConfirmRestore = async () => {
     if (!session || !restorePreview) return;
     const { snapshot, ecu } = restorePreview;
+    const cleanConnectedVin = vin?.trim().toUpperCase() || '';
+    const cleanSnapVin = snapshot.vin?.trim().toUpperCase() || '';
+
+    if (
+      cleanConnectedVin.length !== 17 ||
+      cleanConnectedVin === 'UNKNOWN_VIN' ||
+      cleanSnapVin !== cleanConnectedVin ||
+      isSimulatedSnapshot(snapshot) !== Boolean(simTransport)
+    ) {
+      const msg =
+        cleanConnectedVin.length !== 17 || cleanConnectedVin === 'UNKNOWN_VIN'
+          ? 'Cannot restore: connected vehicle VIN could not be read/verified.'
+          : `Cannot restore: backup VIN (${cleanSnapVin || 'UNKNOWN'}) does not match connected truck (${cleanConnectedVin}).`;
+      setRestoreBanner({ ok: false, title: 'VIN Safety Gate Blocked Restore', detail: msg });
+      pushToast({ tone: 'error', title: 'VIN Mismatch Blocked', detail: msg });
+      return;
+    }
+
     setRestoring(true);
     try {
-      const outcomes = await restoreSnapshotToEcu(session, ecu, snapshot, true);
+      const outcomes = await restoreSnapshotToEcu(session, ecu, snapshot, true, cleanConnectedVin);
       const okCount = outcomes.filter((o) => o.ok).length;
       const failCount = outcomes.length - okCount;
 
@@ -484,6 +502,9 @@ export const VaultDidExplorerView: React.FC = () => {
     ? Math.max(2, Math.min(100, Math.round((scanProgress.index / Math.max(1, scanProgress.total)) * 100)))
     : 0;
 
+  const connectedVinClean = vin?.trim().toUpperCase() || '';
+  const hasVerifiedConnectedVin = connectedVinClean.length === 17 && connectedVinClean !== 'UNKNOWN_VIN';
+
   const restorePrechecks: ConfirmPrecheck[] = restorePreview
     ? [
         { label: 'Adapter Connected', passed: Boolean(session) },
@@ -497,12 +518,25 @@ export const VaultDidExplorerView: React.FC = () => {
           passed: canWrite,
         },
         {
+          label: hasVerifiedConnectedVin
+            ? restorePreview.snapshot.vin.trim().toUpperCase() === connectedVinClean
+              ? `VIN Matches Connected Vehicle (${connectedVinClean})`
+              : `VIN Mismatch — Backup: ${restorePreview.snapshot.vin || 'UNKNOWN'} · Truck: ${connectedVinClean}`
+            : 'Connected Vehicle VIN Not Verified (17-char VIN required)',
+          passed:
+            hasVerifiedConnectedVin &&
+            restorePreview.snapshot.vin.trim().toUpperCase() === connectedVinClean &&
+            isSimulatedSnapshot(restorePreview.snapshot) === Boolean(simTransport),
+        },
+        {
           label: `0 MPH Stationary (${speedMph !== null ? `${speedMph} mph` : '0 mph'})`,
           passed: speedMph === null || speedMph <= 0.5,
         },
         {
           label: `Battery >= 12.0V (${batteryVolts !== null ? `${batteryVolts.toFixed(1)}V` : 'Unknown'})`,
-          passed: batteryVolts === null || batteryVolts >= 12.0,
+          passed: Boolean(simTransport)
+            ? batteryVolts === null || batteryVolts >= 12.0
+            : batteryVolts !== null && batteryVolts >= 12.0,
         },
         {
           label: 'Target is not Stage 2 Tuned PCM (PCM is write-locked)',
